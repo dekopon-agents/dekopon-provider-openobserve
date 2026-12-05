@@ -79,7 +79,7 @@ wasm-tools component wit openobserve-provider.wasm
 DEKOPON_PROVIDER_COMPONENT="$PWD/openobserve-provider.wasm" cargo test --locked --workspace
 ```
 
-The generated component uses the SDK 0.38.0 typed `provider@0.4.0` export and stdio streams,
+The generated component uses the SDK 0.106.0 typed `provider@0.4.0` export and stdio streams,
 with HTTP, wall clock and settings imports. Inspect `wasm-tools component wit` for their actual
 SDK-declared versions; no repository-owned WIT mirror or WASI import is used. The shared build
 script must run before tests: component conformance and cassette replay require
