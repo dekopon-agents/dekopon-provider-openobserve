@@ -42,10 +42,6 @@ and the honest fix upstream is a `word` parameter on `run-command`.
 
 ## SDK 0.34.0 migration
 
-The typed provider@0.4.0 SDK owns the exports, manifest derivation, imported clock, settings,
-HTTP and stdio. This repository no longer mirrors WIT. `trace` and `broker providers` keep a
-24-hour maximum row-read interval; stats, usage and denials use a fixed 300-second window.
-
 The following 2026-09-12 record is historical and describes the original SDK 0.18 component,
 including its 200-session limit, raw SQL examples, plaintext transport, old WIT imports and
 validation script. None describes the shipped interface. Use the current README, decoded component

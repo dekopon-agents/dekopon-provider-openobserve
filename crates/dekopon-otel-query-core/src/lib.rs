@@ -1,11 +1,5 @@
 //! The backend-neutral half of Dekopon's telemetry-query providers.
 //!
-//! #250 decided one component per backend over one core crate, and this is that crate: the command
-//! word grammar (`openobserve`/`quickwit`/… plus the neutral `agent` and `broker`), the 24-hour
-//! window cap, the dekopon column projection and its exclusion list, the fitting that turns an
-//! backend implements [`backend::Backend`]'s `plan` and `fold` and owns its own SQL, query strings,
-//! or data frames.
-//!
 //! Nothing here is a security bound. The broker owns authorization, egress, and credential
 //! injection; every bound in this crate is a courtesy to the caller and a bound on what this guest
 //! will *ask for*. The host's refusals stay the backstop, and the tests say which is which.
