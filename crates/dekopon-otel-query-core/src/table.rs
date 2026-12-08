@@ -35,19 +35,23 @@ pub(crate) fn render_fitted(mut value: Value, max_bytes: usize) -> String {
     if is_rows {
         lines.pop();
     }
-    let unknown_count = value.get("omittedRows").is_some_and(Value::is_null);
-    let marker = if is_rows && unknown_count {
-        "-- truncated, more rows matched\n"
-    } else {
-        "-- truncated\n"
+    let unknown_count = is_rows && value.get("omittedRows").is_some_and(Value::is_null);
+    let marker_for = |retained: &[&str]| {
+        if unknown_count {
+            format!("{}\n", footer(&value, retained.len().saturating_sub(2)))
+        } else {
+            "-- truncated\n".to_owned()
+        }
     };
-    let available = max_bytes.saturating_sub(marker.len());
     let mut length: usize = lines.iter().map(|line| line.len()).sum();
-    while length > available && lines.len() > 1 {
+    let mut marker = marker_for(&lines);
+    while length > max_bytes.saturating_sub(marker.len()) && lines.len() > 1 {
         if let Some(last) = lines.pop() {
             length -= last.len();
         }
+        marker = marker_for(&lines);
     }
+    let available = max_bytes.saturating_sub(marker.len());
     let mut out = lines.concat();
     if out.len() > available {
         let mut end = available;
@@ -56,7 +60,7 @@ pub(crate) fn render_fitted(mut value: Value, max_bytes: usize) -> String {
         }
         out.truncate(end);
     }
-    out.push_str(marker);
+    out.push_str(&marker);
     out.truncate(max_bytes);
     out
 }
@@ -266,6 +270,22 @@ mod tests {
         assert!(fitted.len() <= 1024);
         assert!(fitted.ends_with("-- truncated\n"));
         assert!(natural.starts_with(fitted.strip_suffix("-- truncated\n").unwrap()));
+    }
+
+    #[test]
+    fn an_oversized_unknown_count_table_keeps_the_row_count_in_the_footer() {
+        let rows: Vec<_> = (0..21)
+            .map(|index| json!({"bucket": if index == 0 { "a".repeat(48) } else { format!("c{index}") }, "calls": 100 - index, "succeeded": 1, "p50": 1, "p95": 1}))
+            .collect();
+        let value =
+            json!({"rows":rows,"total":null,"returned":21,"truncated":true,"omittedRows":null});
+        let fitted = render_fitted(value, 1024);
+        assert!(fitted.len() <= 1024, "{}", fitted.len());
+        let kept = fitted.lines().count() - 3;
+        assert!(
+            fitted.ends_with(&format!("-- {kept} rows; truncated, more rows matched\n")),
+            "{fitted}"
+        );
     }
 
     #[test]
