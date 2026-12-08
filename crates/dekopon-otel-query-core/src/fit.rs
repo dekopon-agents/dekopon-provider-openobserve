@@ -1,12 +1,5 @@
 //! Fitting a result under the grant's output ceiling.
 //!
-//! `maxOutputBytes` is a refusal in the host, not a truncation, and the provider refusing on its
-//! own would be worse: a model that asked for 500 rows and got an error learns nothing about how
-//! many there were. So the rows are dropped from the tail until the serialized envelope fits, and
-//! the envelope says so — `truncated: true`, with `omittedRows` carrying the count when the store's
-//! total is known and null when it is not. Rows are never dropped silently and a count is never a
-//! guess.
-//!
 //! The host's `OutputTooLarge` stays the backstop. This is a courtesy, not a security bound: a
 //! ceiling enforced by the thing being bounded is not a bound.
 
