@@ -2,7 +2,7 @@
 //!
 //! `maxOutputBytes` is a refusal in the host, not a truncation, and the provider refusing on its
 //! own would be worse: a model that asked for 500 rows and got an error learns nothing about how
-//! many there were. So the rows are dropped from the tail until the serialized envelope fits, and
+//! many there were. So the rows are dropped from the tail until the serialized envelope fits.
 //!
 //! The host's `OutputTooLarge` stays the backstop. This is a courtesy, not a security bound: a
 //! ceiling enforced by the thing being bounded is not a bound.
