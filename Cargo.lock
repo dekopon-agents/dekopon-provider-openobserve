@@ -699,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "dekopon-openobserve-provider"
-version = "0.6.4"
+version = "0.7.0"
 dependencies = [
  "dekopon-otel-query-core",
  "dekopon-provider-sdk",
@@ -710,7 +710,7 @@ dependencies = [
 
 [[package]]
 name = "dekopon-otel-query-core"
-version = "0.6.3"
+version = "0.7.0"
 dependencies = [
  "clap",
  "dekopon-provider-sdk",

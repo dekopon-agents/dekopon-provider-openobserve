@@ -1,13 +1,14 @@
 # Changelog
 
-## [0.6.4] - 2026-12-08
+## [0.7.0] - 2026-12-08
+
+### Changed
+
+- **Output schema.** `turns.succeeded` and `turns.failed` in agent statistics, and `total` and `omittedRows` in trace, usage and denial results over `--limit`, are now null instead of a number when the provider cannot know them.
 
 ### Fixed
 
 - `--limit` reports truncation, so agents read the counts the provider reports instead of inferring them from truncated rows; the provider no longer claims turn outcomes.
-
-### Changed
-
 - Bump serde_json to 1.0.157 to clear RUSTSEC-2026-0649, -0650 and -0659.
 
 ## [0.6.3] - 2026-12-06
