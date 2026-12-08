@@ -35,7 +35,12 @@ pub(crate) fn render_fitted(mut value: Value, max_bytes: usize) -> String {
     if is_rows {
         lines.pop();
     }
-    let marker = "-- truncated\n";
+    let unknown_count = value.get("omittedRows").is_some_and(Value::is_null);
+    let marker = if is_rows && unknown_count {
+        "-- truncated, more rows matched\n"
+    } else {
+        "-- truncated\n"
+    };
     let available = max_bytes.saturating_sub(marker.len());
     let mut length: usize = lines.iter().map(|line| line.len()).sum();
     while length > available && lines.len() > 1 {
@@ -171,10 +176,7 @@ fn push_row(out: &mut String, cells: &[String], widths: &[usize]) {
 /// thing this provider must never do.
 fn footer(envelope: &Value, shown: usize) -> String {
     let total = envelope.get("total").and_then(Value::as_u64);
-    let omitted = envelope
-        .get("omittedRows")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let omitted = envelope.get("omittedRows").and_then(Value::as_u64);
     let truncated = envelope
         .get("truncated")
         .and_then(Value::as_bool)
@@ -184,7 +186,13 @@ fn footer(envelope: &Value, shown: usize) -> String {
         None => format!("-- {shown} rows"),
     };
     if truncated {
-        line.push_str(&format!("; truncated, {omitted} omitted"));
+        match omitted {
+            Some(omitted) => line.push_str(&format!("; truncated, {omitted} omitted")),
+            None if envelope.get("omittedRows").is_some() => {
+                line.push_str("; truncated, more rows matched");
+            }
+            None => line.push_str("; truncated, 0 omitted"),
+        }
     }
     line
 }
