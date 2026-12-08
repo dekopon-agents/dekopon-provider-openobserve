@@ -3,8 +3,6 @@
 //! #250 decided one component per backend over one core crate, and this is that crate: the command
 //! word grammar (`openobserve`/`quickwit`/… plus the neutral `agent` and `broker`), the 24-hour
 //! window cap, the dekopon column projection and its exclusion list, the fitting that turns an
-//! oversize result into `truncated` with `omittedRows` (null when the store's total is unknown), and
-//! the output shapes every backend must produce byte-for-byte in schema. What it does not contain is a wire protocol: a
 //! backend implements [`backend::Backend`]'s `plan` and `fold` and owns its own SQL, query strings,
 //! or data frames.
 //!
