@@ -54,10 +54,10 @@ pub struct Tokens {
 pub struct AgentStats {
     /// Model turns seen in the window.
     pub turns: u64,
-    /// Turns whose `outcome` was `succeeded`.
-    pub succeeded: u64,
-    /// Turns whose `outcome` was anything else.
-    pub failed: u64,
+    /// Turns whose `outcome` was `succeeded`; `None` because the outcome is never read.
+    pub succeeded: Option<u64>,
+    /// Turns whose `outcome` was anything else; `None` for the same reason.
+    pub failed: Option<u64>,
     /// Turn latency.
     pub latency: Latency,
     /// Token totals.
@@ -201,8 +201,8 @@ mod tests {
             window(),
             &AgentStats {
                 turns: 41,
-                succeeded: 39,
-                failed: 2,
+                succeeded: Some(39),
+                failed: Some(2),
                 latency: Latency {
                     p50: 2_140,
                     p95: 9_800,
@@ -228,6 +228,19 @@ mod tests {
         assert_eq!(value["turns"]["count"], 41);
         assert_eq!(value["turns"]["succeeded"], 39);
         assert_eq!(value["turns"]["failed"], 2);
+
+        let unmeasured = agent_stats(
+            "reviewer",
+            window(),
+            &AgentStats {
+                turns: 41,
+                ..AgentStats::default()
+            },
+            64 * 1024,
+        );
+        assert_eq!(unmeasured["turns"]["count"], 41);
+        assert!(unmeasured["turns"]["succeeded"].is_null());
+        assert!(unmeasured["turns"]["failed"].is_null());
         assert_eq!(value["turns"]["durationMs"]["p50"], 2_140);
         assert_eq!(value["turns"]["durationMs"]["p95"], 9_800);
         assert_eq!(value["tokens"]["input"], 183_220);

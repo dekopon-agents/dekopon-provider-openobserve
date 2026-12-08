@@ -60,8 +60,10 @@ short slice does not guarantee a memory bound under an ingestion spike. All comm
 `--format json|table` and `--max-output-bytes`; trace has `--limit` (1–500), and usage/denials
 have `--limit` (1–50, default 20). Per-actor usage grouping is removed; denials no longer group
 by actor. JSON is the default and
-contains `rows`, `returned`, `total`, `truncated` and `omittedRows`; `agent stats` returns a
-statistics object. Command proposals carry only relative seconds. The broker's clock is read once
+contains `rows`, `returned`, `total`, `truncated` and `omittedRows`. When the store holds more
+rows than `--limit` (trace, usage, denials), `truncated` is true and `total` and `omittedRows`
+are null, because OpenObserve does not count past the limit. `agent stats` returns a statistics
+object whose `turns.succeeded` and `turns.failed` are null: the turn outcome is never read. Command proposals carry only relative seconds. The broker's clock is read once
 at invocation to form an absolute OpenObserve microsecond window. Results are fitted under the
 provider output ceiling, while the broker's `maxOutputBytes` is the authoritative cap.
 

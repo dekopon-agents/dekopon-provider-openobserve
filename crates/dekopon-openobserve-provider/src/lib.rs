@@ -651,6 +651,22 @@ mod tests {
     }
 
     #[test]
+    fn stats_do_not_claim_turn_outcomes_they_cannot_measure() {
+        let sessions = r#"{"hits":[{"trace_id":"00000000000000000000000000000001"}],"total":1}"#;
+        let turns = include_str!("../tests/fixtures/agent-turns.json");
+        let empty = r#"{"hits":[],"total":0}"#;
+        let (answer, _) = capture(
+            "agent-stats",
+            json!({"agent":"reviewer"}),
+            &[sessions, turns, empty],
+        );
+        let answer = answer.unwrap();
+        assert_eq!(answer["turns"]["count"], 41);
+        assert!(answer["turns"]["succeeded"].is_null());
+        assert!(answer["turns"]["failed"].is_null());
+    }
+
+    #[test]
     fn stats_refusals_are_classified_without_repeating_upstream_data() {
         for (body, hint) in [
             (
