@@ -63,9 +63,9 @@ impl Backend for OpenObserve {
             Query::Trace(trace) if prior.is_empty() => wire::search(
                 scope,
                 Signal::Traces,
-                &trace_sql(&scope.stream, &trace.trace_id, trace.limit),
+                &trace_sql(&scope.stream, &trace.trace_id, trace.limit + 1),
                 window,
-                trace.limit,
+                trace.limit + 1,
             )
             .map(Some),
             Query::AgentStats(stats) => match prior.len() {
@@ -147,17 +147,17 @@ impl Backend for OpenObserve {
                 (BrokerView::Usage, 0) => wire::search(
                     scope,
                     Signal::Logs,
-                    &usage_sql(&scope.stream, broker.by.column(), broker.limit),
+                    &usage_sql(&scope.stream, broker.by.column(), broker.limit + 1),
                     window,
-                    broker.limit,
+                    broker.limit + 1,
                 )
                 .map(Some),
                 (BrokerView::Denials, 0) => wire::search(
                     scope,
                     Signal::Logs,
-                    &denials_sql(&scope.stream, broker.limit),
+                    &denials_sql(&scope.stream, broker.limit + 1),
                     window,
-                    broker.limit,
+                    broker.limit + 1,
                 )
                 .map(Some),
                 _ => Ok(None),
@@ -169,12 +169,19 @@ impl Backend for OpenObserve {
     fn fold(&self, query: &Query, responses: &[Response]) -> Result<Value, QueryError> {
         let scope = query.scope();
         match query {
-            Query::Search(_) | Query::Trace(_) => {
+            Query::Search(_) => {
                 let response = responses
                     .first()
                     .ok_or_else(|| QueryError::upstream("the store answered nothing"))?;
                 let (rows, total) = wire::hits(response)?;
-                Ok(fit_rows(rows, total, scope.max_output_bytes))
+                Ok(fit_rows(rows, Some(total), scope.max_output_bytes))
+            }
+            Query::Trace(trace) => {
+                let response = responses
+                    .first()
+                    .ok_or_else(|| QueryError::upstream("the store answered nothing"))?;
+                let (rows, _) = wire::hits(response)?;
+                Ok(fit_limited(rows, trace.limit, scope.max_output_bytes))
             }
             Query::AgentStats(stats) => {
                 let sessions = trace_ids(
@@ -193,7 +200,6 @@ impl Backend for OpenObserve {
                     let (rows, _) = wire::hits(response)?;
                     if let Some(row) = rows.first() {
                         folded.turns = number(row, "turns");
-                        folded.succeeded = folded.turns;
                         folded.latency = Latency {
                             p50: number(row, "p50") / 1_000,
                             p95: number(row, "p95") / 1_000,
@@ -236,12 +242,24 @@ impl Backend for OpenObserve {
                     let response = responses
                         .first()
                         .ok_or_else(|| QueryError::upstream("the store answered nothing"))?;
-                    let (rows, total) = wire::hits(response)?;
-                    Ok(fit_rows(rows, total, scope.max_output_bytes))
+                    let (rows, _) = wire::hits(response)?;
+                    Ok(fit_limited(rows, broker.limit, scope.max_output_bytes))
                 }
             },
         }
     }
+}
+
+/// Fits rows fetched with one more than `limit` asked for.
+///
+/// OpenObserve's `total` is the number of hits returned, not a match count, so the extra row is the
+/// only way to learn that the store held more than the caller asked for.
+fn fit_limited(mut rows: Vec<Value>, limit: u32, max_output_bytes: usize) -> Value {
+    let limit = limit as usize;
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    let total = if more { None } else { Some(rows.len() as u64) };
+    fit_rows(rows, total, max_output_bytes)
 }
 
 /// The projected span skeleton of one trace.

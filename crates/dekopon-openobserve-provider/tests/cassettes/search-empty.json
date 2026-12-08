@@ -11,11 +11,11 @@
     "body": {
       "json": {
         "query": {
-          "sql": "SELECT trace_id, span_id, operation_name, service_name, span_kind, span_status, start_time, end_time, duration FROM \"synthetic\" WHERE trace_id = '00000000000000000000000000000001' ORDER BY start_time ASC LIMIT 100",
+          "sql": "SELECT trace_id, span_id, operation_name, service_name, span_kind, span_status, start_time, end_time, duration FROM \"synthetic\" WHERE trace_id = '00000000000000000000000000000001' ORDER BY start_time ASC LIMIT 101",
           "start_time": 1789084500000000,
           "end_time": 1789084800000000,
           "from": 0,
-          "size": 100
+          "size": 101
         }
       }
     }

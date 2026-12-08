@@ -3,8 +3,9 @@
 //! `maxOutputBytes` is a refusal in the host, not a truncation, and the provider refusing on its
 //! own would be worse: a model that asked for 500 rows and got an error learns nothing about how
 //! many there were. So the rows are dropped from the tail until the serialized envelope fits, and
-//! the envelope says so — `truncated: true` with `omittedRows: N`. Rows are never dropped silently
-//! and the count is never a guess.
+//! the envelope says so — `truncated: true`, with `omittedRows` carrying the count when the store's
+//! total is known and null when it is not. Rows are never dropped silently and a count is never a
+//! guess.
 //!
 //! The host's `OutputTooLarge` stays the backstop. This is a courtesy, not a security bound: a
 //! ceiling enforced by the thing being bounded is not a bound.
@@ -29,11 +30,12 @@ pub const MIN_OUTPUT_BYTES: usize = 1024;
 /// Builds `{"rows": [...], "returned": n, "total": t, "truncated": bool, "omittedRows": n}` fitted
 /// under `max_bytes`, dropping rows from the tail.
 ///
-/// `total` is the store's own count of matching rows, which is why a truncated answer still reports
-/// an exact population: `omittedRows` counts what this envelope left out of what the store sent,
-/// and `total` says how many the store had.
+/// `Some(total)` is the store's own count of matching rows, which is why a truncated answer still
+/// reports an exact population: `omittedRows` counts what this envelope left out of what the store
+/// sent, and `total` says how many the store had. `None` means the store held more rows than were
+/// fetched and cannot say how many: `truncated` is true and `total` and `omittedRows` are null.
 #[must_use]
-pub fn fit_rows(mut rows: Vec<Value>, total: u64, max_bytes: usize) -> Value {
+pub fn fit_rows(mut rows: Vec<Value>, total: Option<u64>, max_bytes: usize) -> Value {
     let fetched = rows.len();
     loop {
         let candidate = envelope(&rows, fetched, total);
@@ -85,15 +87,25 @@ pub fn serialized_len(value: &Value) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
 }
 
-fn envelope(rows: &[Value], fetched: usize, total: u64) -> Value {
+fn envelope(rows: &[Value], fetched: usize, total: Option<u64>) -> Value {
     let omitted = fetched.saturating_sub(rows.len());
+    let omitted = u64::try_from(omitted).unwrap_or(u64::MAX);
+    let Some(total) = total else {
+        return serde_json::json!({
+            "rows": rows,
+            "returned": rows.len(),
+            "total": Value::Null,
+            "truncated": true,
+            "omittedRows": Value::Null,
+        });
+    };
+    let fetched = u64::try_from(fetched).unwrap_or(u64::MAX);
     serde_json::json!({
         "rows": rows,
         "returned": rows.len(),
         "total": total,
-        "truncated": omitted > 0 || u64::try_from(fetched).unwrap_or(u64::MAX) < total,
-        "omittedRows": u64::try_from(omitted).unwrap_or(u64::MAX)
-            + total.saturating_sub(u64::try_from(fetched).unwrap_or(u64::MAX)),
+        "truncated": omitted > 0 || fetched < total,
+        "omittedRows": omitted + total.saturating_sub(fetched),
     })
 }
 
@@ -112,7 +124,7 @@ mod tests {
     /// Nothing is dropped when everything fits, and `total` is the store's count, not the row count.
     #[test]
     fn a_result_that_fits_is_returned_whole() {
-        let fitted = fit_rows(rows(3), 3, 64 * 1024);
+        let fitted = fit_rows(rows(3), Some(3), 64 * 1024);
         assert_eq!(fitted["returned"], 3);
         assert_eq!(fitted["total"], 3);
         assert_eq!(fitted["truncated"], false);
@@ -123,7 +135,7 @@ mod tests {
     /// even when every fetched row fit.
     #[test]
     fn a_store_with_more_rows_than_the_limit_is_reported_as_truncated() {
-        let fitted = fit_rows(rows(5), 1_873, 64 * 1024);
+        let fitted = fit_rows(rows(5), Some(1_873), 64 * 1024);
         assert_eq!(fitted["returned"], 5);
         assert_eq!(fitted["total"], 1_873);
         assert_eq!(fitted["truncated"], true);
@@ -133,7 +145,7 @@ mod tests {
     /// Rows come off the tail until the envelope fits, and the count is exact, never an estimate.
     #[test]
     fn rows_are_dropped_from_the_tail_until_the_envelope_fits() {
-        let fitted = fit_rows(rows(200), 200, 2_048);
+        let fitted = fit_rows(rows(200), Some(200), 2_048);
         let returned = fitted["returned"].as_u64().expect("a count");
         assert!(returned > 0 && returned < 200, "{returned}");
         assert_eq!(fitted["truncated"], true);
@@ -143,6 +155,19 @@ mod tests {
             fitted["rows"].as_array().expect("rows").len() as u64,
             returned
         );
+    }
+
+    #[test]
+    fn an_unknown_total_is_truncated_with_null_counts() {
+        let fitted = fit_rows(rows(200), None, 2_048);
+        assert_eq!(fitted["truncated"], true);
+        assert!(fitted["total"].is_null());
+        assert!(fitted["omittedRows"].is_null());
+        assert!(fitted["returned"].as_u64().expect("a count") < 200);
+        assert!(serialized_len(&fitted) <= 2_048);
+        let small = fit_rows(rows(3), None, 64 * 1024);
+        assert_eq!(small["returned"], 3);
+        assert_eq!(small["truncated"], true);
     }
 
     /// An object-shaped stat trims its one unbounded map, and says how many entries it dropped.

@@ -491,7 +491,7 @@ mod tests {
                     "0af7651916cd43dd8448eb211c80319c",
                 ],
                 "openobserve.trace",
-                100,
+                101,
                 86400,
             ),
             (
@@ -509,10 +509,10 @@ mod tests {
             (
                 vec!["usage", "--by", "capability"],
                 "openobserve.broker-usage",
-                20,
+                21,
                 300,
             ),
-            (vec!["denials"], "openobserve.broker-usage", 20, 300),
+            (vec!["denials"], "openobserve.broker-usage", 21, 300),
         ] {
             let argv = argv.into_iter().map(str::to_owned).collect::<Vec<_>>();
             let CommandRunOutcome::Proposed {
@@ -566,13 +566,13 @@ mod tests {
                 "broker-usage",
                 json!({"view":"usage"}),
                 vec![empty],
-                vec![20],
+                vec![21],
             ),
             (
                 "broker-usage",
                 json!({"view":"denials"}),
                 vec![empty],
-                vec![20],
+                vec![21],
             ),
         ] {
             let (result, bodies) = capture(name, input, &answers);
@@ -590,6 +590,82 @@ mod tests {
             }
         }
     }
+    fn store_of(rows: u64) -> impl FnMut(Request) -> Result<Response, HttpError> {
+        move |request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let size = body["query"]["size"].as_u64().unwrap();
+            let hits: Vec<Value> = (0..rows.min(size))
+                .map(|index| json!({"trace_id":"0af7651916cd43dd8448eb211c80319c","bucket":index,"calls":index}))
+                .collect();
+            Ok(response(
+                &json!({"hits":hits,"total":hits.len()}).to_string(),
+            ))
+        }
+    }
+
+    #[test]
+    fn a_trace_longer_than_its_limit_is_reported_truncated() {
+        let input =
+            json!({"traceId":"0af7651916cd43dd8448eb211c80319c","sinceSeconds":300,"limit":2});
+        let answer = invoke_with("trace", input.clone(), &settings(), NOW, store_of(5)).unwrap();
+        assert_eq!(answer["returned"], 2);
+        assert_eq!(answer["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(answer["truncated"], true);
+        assert!(answer["total"].is_null());
+        assert!(answer["omittedRows"].is_null());
+        let mut table = input;
+        table["format"] = json!("table");
+        let answer = invoke_with("trace", table, &settings(), NOW, store_of(5)).unwrap();
+        let text = answer.as_str().unwrap();
+        assert!(
+            text.ends_with("-- 2 rows; truncated, more rows matched\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn broker_usage_and_denials_past_their_limit_are_reported_truncated() {
+        for view in ["usage", "denials"] {
+            let answer = invoke_with(
+                "broker-usage",
+                json!({"view":view,"limit":2}),
+                &settings(),
+                NOW,
+                store_of(5),
+            )
+            .unwrap();
+            assert_eq!(answer["truncated"], true, "{view}");
+            assert_eq!(answer["returned"], 2, "{view}");
+            assert!(answer["total"].is_null() && answer["omittedRows"].is_null());
+        }
+    }
+
+    #[test]
+    fn exactly_limit_rows_is_complete() {
+        let input =
+            json!({"traceId":"0af7651916cd43dd8448eb211c80319c","sinceSeconds":300,"limit":2});
+        let answer = invoke_with("trace", input, &settings(), NOW, store_of(2)).unwrap();
+        assert_eq!(answer["total"], 2);
+        assert_eq!(answer["truncated"], false);
+        assert_eq!(answer["omittedRows"], 0);
+    }
+
+    #[test]
+    fn stats_do_not_claim_turn_outcomes_they_cannot_measure() {
+        let sessions = r#"{"hits":[{"trace_id":"00000000000000000000000000000001"}],"total":1}"#;
+        let turns = include_str!("../tests/fixtures/agent-turns.json");
+        let empty = r#"{"hits":[],"total":0}"#;
+        let (answer, _) = capture(
+            "agent-stats",
+            json!({"agent":"reviewer"}),
+            &[sessions, turns, empty],
+        );
+        let answer = answer.unwrap();
+        assert_eq!(answer["turns"]["count"], 41);
+        assert!(answer["turns"]["succeeded"].is_null());
+        assert!(answer["turns"]["failed"].is_null());
+    }
+
     #[test]
     fn stats_refusals_are_classified_without_repeating_upstream_data() {
         for (body, hint) in [
@@ -738,7 +814,7 @@ mod tests {
     fn usage_success_predicate_matches_broker_debug_outcome() {
         let fixture: Value =
             serde_json::from_str(include_str!("../tests/fixtures/broker-executions.json")).unwrap();
-        let sql = super::backend::usage_sql("dekopon", "provider", 20);
+        let sql = super::backend::usage_sql("dekopon", "provider", 21);
         assert!(
             sql.contains("sum(CASE WHEN outcome = 'Succeeded' THEN 1 ELSE 0 END) AS succeeded")
         );

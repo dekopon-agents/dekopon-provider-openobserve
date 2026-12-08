@@ -18,9 +18,9 @@ use serde::{Deserialize, Serialize};
 use crate::fit::{DEFAULT_MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES_CEILING, MIN_OUTPUT_BYTES};
 use crate::window::{AGGREGATE_WINDOW_SECONDS, MAX_WINDOW_SECONDS, Window};
 
-/// The largest number of rows any word will ask a store for.
+/// The largest number of rows a caller may request; the store is asked for one more to detect truncation.
 pub const MAX_LIMIT: u32 = 500;
-/// The number of rows a word asks for when the caller named none.
+/// The number of rows returned when the caller named none; the store is asked for one more.
 pub const DEFAULT_LIMIT: u32 = 100;
 /// The default org path segment on an OpenObserve deployment.
 pub const DEFAULT_ORG: &str = "default";

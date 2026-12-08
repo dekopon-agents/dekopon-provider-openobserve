@@ -46,7 +46,7 @@ The typed provider@0.4.0 SDK owns the exports, manifest derivation, imported clo
 HTTP and stdio. This repository no longer mirrors WIT. `trace` and `broker providers` keep a
 24-hour maximum row-read interval; stats, usage and denials use a fixed 300-second window. Session
 IDs are validated, deduplicated and capped at 50 even in hostile oversized responses. The SQL
-returns at most 50 groups (20 by default), never groups by trace or actor, and the turns aggregate
+reads one more than the group limit (at most 50, 20 by default) to detect truncation, never groups by trace or actor, and the turns aggregate
 is one row. The five-minute slice limits time, not worst-case memory or ingestion volume.
 
 The following 2026-09-12 record is historical and describes the original SDK 0.18 component,
