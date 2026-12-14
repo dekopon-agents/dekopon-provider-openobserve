@@ -12,7 +12,7 @@ use crate::window::parse_since;
     name = "openobserve",
     version,
     about = "Bounded OpenObserve telemetry reads",
-    long_about = "Three words share this action grammar: openobserve trace --since <DURATION> <TRACE-ID>; agent stats --agent <ID>; agent sessions --person <PRINCIPAL> --since <DURATION>; broker providers --since <DURATION>; broker usage [--by provider|capability]; broker denials. Only trace, sessions and providers take --since (up to 24h). Stats, usage and denials use a fixed five-minute window. Per-actor grouping is not available."
+    long_about = "Three words share this action grammar: openobserve trace --since <DURATION> <TRACE-ID>; agent stats --agent <ID>; agent sessions --person <PRINCIPAL> --since <DURATION>; agent answers --conversation <ID> [--thread <THREAD>] --since <DURATION>; broker providers --since <DURATION>; broker usage [--by provider|capability]; broker denials. Only trace, sessions, answers and providers take --since (up to 24h). Stats, usage and denials use a fixed five-minute window. Per-actor grouping is not available."
 )]
 pub struct Commands {
     /// The requested action.
@@ -73,6 +73,39 @@ pub enum Action {
         #[arg(long)]
         since: String,
         /// json or table.
+        #[arg(long, default_value = "json", value_parser = ["json", "table"])]
+        format: String,
+        /// Output fitting ceiling.
+        #[arg(long, default_value_t = DEFAULT_MAX_OUTPUT_BYTES)]
+        max_output_bytes: usize,
+    },
+    /// What an agent answered in one conversation, newest first, and the tools it called to get
+    /// there.
+    ///
+    /// One row per message handled: trace id, agent, end time, final answer, and every tool call in
+    /// order with its arguments. Prompts and tool output are never returned. answer is null when
+    /// the message's last model turn recorded none.
+    ///
+    /// A channel id alone does not return its threads. Many people's threads share one channel id,
+    /// so name the thread too; without --thread only messages outside every thread are read.
+    ///
+    /// A message that started more than 6h before the --since window opened is not listed.
+    /// endedAtUs is microseconds since the Unix epoch.
+    #[command(
+        override_usage = "agent answers [OPTIONS] --conversation <CONVERSATION> --since <SINCE>"
+    )]
+    Answers {
+        /// The conversation's id as dekopon records it; on a threaded transport, the channel's.
+        /// Capitals are read as lowercase, which is how ids are recorded.
+        #[arg(long, allow_negative_numbers = true)]
+        conversation: String,
+        /// The thread within the conversation. Required to read a thread.
+        #[arg(long, default_value = "", hide_default_value = true)]
+        thread: String,
+        /// Read messages finished at most this long ago, up to 24h (s, m, h, d).
+        #[arg(long)]
+        since: String,
+        /// json or table; a table cuts every cell, the answer included, to 48 characters.
         #[arg(long, default_value = "json", value_parser = ["json", "table"])]
         format: String,
         /// Output fitting ceiling.
@@ -161,6 +194,19 @@ pub fn proposal(action: Action) -> Result<(&'static str, Value), String> {
         } => (
             "person-sessions",
             json!({"person": person}),
+            Some(since),
+            format,
+            max_output_bytes,
+        ),
+        Action::Answers {
+            conversation,
+            thread,
+            since,
+            format,
+            max_output_bytes,
+        } => (
+            "conversation-answers",
+            json!({"conversation": conversation, "thread": thread}),
             Some(since),
             format,
             max_output_bytes,

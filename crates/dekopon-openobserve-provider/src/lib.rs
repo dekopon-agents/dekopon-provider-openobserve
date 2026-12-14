@@ -4,7 +4,8 @@ use std::io::Write;
 
 use dekopon_otel_query_core::grammar::Commands;
 use dekopon_otel_query_core::query::{
-    AgentStatsQuery, BrokerQuery, BrokerView, PersonSessionsQuery, Query, QueryError, TraceQuery,
+    AgentStatsQuery, BrokerQuery, BrokerView, ConversationAnswersQuery, PersonSessionsQuery, Query,
+    QueryError, TraceQuery,
 };
 use dekopon_provider_sdk::provider::endpoint::Base;
 use dekopon_provider_sdk::provider::{
@@ -28,6 +29,8 @@ pub struct Trace;
 pub struct AgentStats;
 /// One person's finished sessions.
 pub struct PersonSessions;
+/// One conversation's final answers and tool calls.
+pub struct ConversationAnswers;
 /// One broker boot and provider row read.
 pub struct BrokerProviders;
 /// One fixed-window broker aggregate.
@@ -70,6 +73,19 @@ pub struct AgentInput {
 /// One person, and how long ago their sessions may have ended.
 pub struct PersonSessionsInput {
     person: String,
+    since_seconds: u64,
+    #[serde(default)]
+    format: dekopon_otel_query_core::query::Format,
+    #[serde(default = "default_output")]
+    max_output_bytes: usize,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+/// One conversation, and how long ago its messages may have been finished.
+pub struct ConversationAnswersInput {
+    conversation: String,
+    #[serde(default)]
+    thread: String,
     since_seconds: u64,
     #[serde(default)]
     format: dekopon_otel_query_core::query::Format,
@@ -132,6 +148,11 @@ schema!(
     manifest::person_sessions_schema()
 );
 schema!(
+    ConversationAnswersInput,
+    "ConversationAnswersInput",
+    manifest::conversation_answers_schema()
+);
+schema!(
     ProvidersInput,
     "ProvidersInput",
     manifest::broker_schema(&["providers"], false)
@@ -152,6 +173,7 @@ impl Provider for OpenObserveProvider {
         Trace,
         AgentStats,
         PersonSessions,
+        ConversationAnswers,
         BrokerProviders,
         BrokerUsage,
     );
@@ -162,6 +184,7 @@ impl Provider for OpenObserveProvider {
             "trace" => typed::<TraceInput, Trace>(input),
             "agent-stats" => typed::<AgentInput, AgentStats>(input),
             "person-sessions" => typed::<PersonSessionsInput, PersonSessions>(input),
+            "conversation-answers" => typed::<ConversationAnswersInput, ConversationAnswers>(input),
             "broker-providers" => typed::<ProvidersInput, BrokerProviders>(input),
             "broker-usage" => typed::<UsageInput, BrokerUsage>(input),
             _ => Err(Usage::new("unknown action")),
@@ -279,6 +302,9 @@ where
         "person-sessions" => Query::PersonSessions(
             serde_json::from_value::<PersonSessionsQuery>(value).map_err(invalid)?,
         ),
+        "conversation-answers" => Query::ConversationAnswers(
+            serde_json::from_value::<ConversationAnswersQuery>(value).map_err(invalid)?,
+        ),
         "broker-providers" | "broker-usage" => {
             let query: BrokerQuery = serde_json::from_value(value).map_err(invalid)?;
             if (name == "broker-providers") != (query.view == BrokerView::Providers) {
@@ -299,13 +325,13 @@ where
     ))
 }
 macro_rules! capability {
-    ($ty:ty, $name:literal, $description:literal, $input:ty) => {
+    ($ty:ty, $name:literal, $description:literal, $risk:ident, $input:ty) => {
         impl Capability for $ty {
             type Provider = OpenObserveProvider;
             const NAME: &'static str = $name;
             const DESCRIPTION: &'static str = $description;
             const EFFECT: EffectKind = EffectKind::ReadOnly;
-            const RISK: RiskLevel = RiskLevel::Low;
+            const RISK: RiskLevel = RiskLevel::$risk;
             type Input = $input;
             type Needs = (Http, Clock, Settings<OwnerSettings>);
             type Error = ProviderError;
@@ -333,30 +359,42 @@ capability!(
     Trace,
     "trace",
     "Projected trace spans without conversation events",
+    Low,
     TraceInput
 );
 capability!(
     AgentStats,
     "agent-stats",
     "One agent's fixed five-minute sessions, turns, and decisions",
+    Low,
     AgentInput
 );
 capability!(
     PersonSessions,
     "person-sessions",
     "One named person's finished sessions within 24 hours, without conversation text",
+    Low,
     PersonSessionsInput
+);
+capability!(
+    ConversationAnswers,
+    "conversation-answers",
+    "Final answers and tool calls of one named conversation within 24 hours, without prompts or tool output",
+    Medium,
+    ConversationAnswersInput
 );
 capability!(
     BrokerProviders,
     "broker-providers",
     "Broker boot and loaded providers within 24 hours",
+    Low,
     ProvidersInput
 );
 capability!(
     BrokerUsage,
     "broker-usage",
     "Five-minute broker usage or denials without per-actor groups",
+    Low,
     UsageInput
 );
 
@@ -483,6 +521,7 @@ mod tests {
             ("trace", "Usage: openobserve trace"),
             ("stats", "Usage: agent stats"),
             ("sessions", "Usage: agent sessions"),
+            ("answers", "Usage: agent answers"),
             ("providers", "Usage: broker providers"),
             ("usage", "Usage: broker usage"),
             ("denials", "Usage: broker denials"),
@@ -506,6 +545,15 @@ mod tests {
                         text.contains("a session that asked the broker for nothing is not listed"),
                         "{stdout}"
                     );
+                }
+                if action == "answers" && help == "--help" {
+                    let text = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+                    for said in [
+                        "A channel id alone does not return its threads.",
+                        "so name the thread too",
+                    ] {
+                        assert!(text.contains(said), "{stdout}");
+                    }
                 }
                 if action == "stats" {
                     for spelling in [
@@ -550,6 +598,13 @@ mod tests {
                 108_000,
             ),
             (
+                // A group's id may be a negative number.
+                vec!["answers", "--conversation", "-100200", "--since", "24h"],
+                "openobserve.conversation-answers",
+                201,
+                108_000,
+            ),
+            (
                 vec!["providers", "--since", "24h"],
                 "openobserve.broker-providers",
                 2,
@@ -585,6 +640,16 @@ mod tests {
             vec!["sessions", "--person", "alice"],
             vec!["sessions", "--since", "1h"],
             vec!["sessions", "--person", "alice", "--since", "86401s"],
+            vec!["answers", "--since", "1h"],
+            vec!["answers", "--thread", "1700000000.000100", "--since", "1h"],
+            vec!["answers", "--conversation", "c0example"],
+            vec![
+                "answers",
+                "--conversation",
+                "c0example",
+                "--since",
+                "86401s",
+            ],
             vec!["stats", "--since", "1h", "--agent", "reviewer"],
             vec!["usage", "--by", "agent"],
             vec!["providers", "--since", "86401s"],
@@ -655,11 +720,50 @@ mod tests {
         }
     }
 
+    /// One row holding the columns the statement selects, or `None` when it names one that was never
+    /// ingested, which OpenObserve refuses.
+    fn select(sql: &str, row: &Value) -> Option<Value> {
+        let (columns, _) = sql.strip_prefix("SELECT ")?.split_once(" FROM ")?;
+        columns
+            .split(", ")
+            .map(|column| Some((column.to_owned(), row.get(column)?.clone())))
+            .collect::<Option<serde_json::Map<_, _>>>()
+            .map(Value::Object)
+    }
+
+    /// A `gateway.session` span's columns, under the names dekopon's own spans are stored with.
+    fn session_span(trace: u32, channel: &str, thread: &str, started: u64, ended: u64) -> Value {
+        json!({
+            "trace_id": format!("{trace:032x}"),
+            "operation_name": "gateway.session",
+            "agent": "reviewer",
+            "conversation_id": channel,
+            "conversation_thread": thread,
+            "conversation_kind": "channel",
+            "conversation_container": "",
+            "start_time": (NOW - started * 1_000_000) * 1_000,
+            "end_time": (NOW - ended * 1_000_000) * 1_000,
+        })
+    }
+
+    fn found(hits: Vec<Option<Value>>) -> Response {
+        match hits.into_iter().collect::<Option<Vec<Value>>>() {
+            Some(hits) => response(&json!({"total":hits.len(),"hits":hits}).to_string()),
+            None => Response {
+                status: 400,
+                ..response(include_str!(
+                    "../tests/fixtures/search-400-absent-column.json"
+                ))
+            },
+        }
+    }
+
     /// One session in the two-person store, and when it started and ended, in seconds before `NOW`.
     struct Recorded {
         trace: u32,
         person: Option<&'static str>,
-        conversation: Value,
+        channel: &'static str,
+        thread: &'static str,
         started: u64,
         ended: u64,
     }
@@ -673,56 +777,63 @@ mod tests {
         let sql = body["query"]["sql"].as_str().unwrap().to_owned();
         let start = body["query"]["start_time"].as_u64().unwrap();
         let at = |before: u64| NOW - before * 1_000_000;
-        let found = sessions
+        let recorded = sessions
             .iter()
             .filter(|session| at(session.started) >= start);
-        let hits: Vec<Value> = if request.uri.ends_with("type=logs") {
-            found
+        let hits: Vec<Option<Value>> = if request.uri.ends_with("type=logs") {
+            recorded
                 .filter(|session| {
                     session
                         .person
                         .is_some_and(|person| sql.contains(&format!("principal = '{person}'")))
                 })
                 .map(|session| {
-                    json!({"trace_id":format!("{:032x}", session.trace),"decided_at":at(session.started)})
+                    Some(json!({"trace_id":format!("{:032x}", session.trace),"decided_at":at(session.started)}))
                 })
                 .collect()
         } else {
-            found
+            recorded
                 .filter(|session| sql.contains(&format!("'{:032x}'", session.trace)))
                 .map(|session| {
-                    json!({
-                        "trace_id": format!("{:032x}", session.trace),
-                        "agent": "reviewer",
-                        "conversation": session.conversation,
-                        "end_time": at(session.ended) * 1_000,
-                    })
+                    let span = session_span(
+                        session.trace,
+                        session.channel,
+                        session.thread,
+                        session.started,
+                        session.ended,
+                    );
+                    select(&sql, &span)
                 })
                 .collect()
         };
         calls.push(body);
-        response(&json!({"total":hits.len(),"hits":hits}).to_string())
+        found(hits)
     }
 
     fn two_people() -> Vec<Recorded> {
-        let session = |trace, person, conversation: &str, started, ended| Recorded {
+        let session = |trace, person, (channel, thread), started, ended| Recorded {
             trace,
             person,
-            conversation: json!(conversation),
+            channel,
+            thread,
             started,
             ended,
         };
+        // A direct chat, and one thread each in a channel the two people share.
+        let direct = ("15550100", "");
+        let alices = ("room", "1700000000.000100");
+        let bobs = ("room", "1700000000.000200");
         vec![
-            session(1, Some("alice"), "15550100", 900, 800),
-            session(2, Some("bob"), "bob-room", 700, 650),
-            session(3, Some("alice"), "alice-room", 600, 100),
-            session(4, Some("alice"), "15550100", 500, 400),
+            session(1, Some("alice"), direct, 900, 800),
+            session(2, Some("bob"), bobs, 700, 650),
+            session(3, Some("alice"), alices, 600, 100),
+            session(4, Some("alice"), direct, 500, 400),
             // Nobody asked the broker for anything, so nobody can be named.
-            session(5, None, "15550100", 300, 200),
+            session(5, None, direct, 300, 200),
             // Started before a one-hour lookback and finished inside it.
-            session(6, Some("alice"), "alice-room", 7_200, 3_000),
+            session(6, Some("alice"), alices, 7_200, 3_000),
             // Finished before a one-hour lookback opened.
-            session(7, Some("alice"), "alice-room", 7_200, 3_601),
+            session(7, Some("alice"), alices, 7_200, 3_601),
         ]
     }
 
@@ -769,10 +880,14 @@ mod tests {
         assert_eq!(rows[1]["conversation"], rows[2]["conversation"]);
         assert_ne!(rows[0]["conversation"], rows[1]["conversation"]);
         let text = alice.to_string();
-        for identity in ["alice", "bob", "15550100", "room"] {
+        for identity in ["alice", "bob", "15550100", "room", "1700000000"] {
             assert!(!text.contains(identity), "{identity}: {text}");
         }
-        assert_eq!(listed(&sessions_of("bob", NOW).0), [2]);
+        let (bob, _) = sessions_of("bob", NOW);
+        assert_eq!(listed(&bob), [2]);
+        // Two threads in one channel are two conversations.
+        assert!(bob["rows"][0]["conversation"].is_string());
+        assert_ne!(bob["rows"][0]["conversation"], rows[0]["conversation"]);
     }
 
     #[test]
@@ -781,7 +896,7 @@ mod tests {
         let (later, _) = sessions_of("bob", NOW + 60_000_000);
         assert_eq!(first.to_string(), later.to_string());
         // Two that ended together keep one order, whichever the store answers first.
-        let span = |trace: u32| json!({"trace_id":format!("{trace:032x}"),"agent":"reviewer","conversation":null,"end_time":NOW * 1_000});
+        let span = |trace: u32| session_span(trace, "", "", 60, 0);
         let traces = json!({"hits":[span(1), span(2)]}).to_string();
         let read = |spans: Value| {
             let spans = json!({ "hits": spans }).to_string();
@@ -812,7 +927,8 @@ mod tests {
                 .map(|trace| Recorded {
                     trace,
                     person: Some("alice"),
-                    conversation: Value::Null,
+                    channel: "",
+                    thread: "",
                     started: 60,
                     ended: 30,
                 })
@@ -830,6 +946,380 @@ mod tests {
             assert_eq!(answer["truncated"], truncated);
             assert_eq!(answer["total"].is_null(), truncated);
             assert_eq!(calls[0]["query"]["size"], 201);
+        }
+    }
+
+    const CHANNEL: &str = "c0example";
+    const ONE: &str = "1700000000.000100";
+    const OTHER: &str = "1700000000.000200";
+    const PROMPT: &str = "PROMPT-TEXT";
+    const TOOL_OUTPUT: &str = "TOOL-OUTPUT";
+
+    /// One `prompt.model_turn` span. `said` is what it answered and the tools it called, or `None`
+    /// for a turn that failed before it answered.
+    struct Turn {
+        trace: u32,
+        number: u32,
+        started: u64,
+        prompt: String,
+        said: Option<(&'static str, Vec<(&'static str, String)>)>,
+    }
+
+    impl Turn {
+        fn new(trace: u32, number: u32, started: u64) -> Self {
+            Self {
+                trace,
+                number,
+                started,
+                prompt: format!("{PROMPT} {TOOL_OUTPUT}"),
+                said: None,
+            }
+        }
+
+        fn said(mut self, answer: &'static str, calls: &[(&'static str, &str)]) -> Self {
+            let calls = calls
+                .iter()
+                .map(|(name, arguments)| (*name, (*arguments).to_owned()))
+                .collect();
+            self.said = Some((answer, calls));
+            self
+        }
+
+        /// The `events` column: one JSON array as a string, each event's `name` first, the answer
+        /// after the prompts and another event after it. The prompt quotes an answer event, as one
+        /// about this telemetry would.
+        fn events(&self) -> String {
+            let quoted = r#"{"name":"agent.model.answer","answer":"IMITATION"}"#;
+            let prompt = json!(format!("{} {quoted}", self.prompt));
+            let mut events = format!(r#"[{{"name":"agent.model.prompt","prompt":{prompt}}}"#);
+            if let Some((answer, calls)) = &self.said {
+                let calls: Vec<Value> = calls
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (name, arguments))| {
+                        json!({"id":format!("call_{index}"),"type":"function","function":{"name":name,"arguments":arguments}})
+                    })
+                    .collect();
+                let calls = json!(json!(calls).to_string());
+                let answer = json!(answer);
+                events.push_str(&format!(
+                    r#",{{"name":"agent.model.answer","tool_calls":{calls},"_timestamp":1,"answer":{answer}}},{{"name":"accounting.model.turn","outcome":"succeeded"}}"#
+                ));
+            }
+            events.push(']');
+            events
+        }
+    }
+
+    /// A store that holds one conversation's sessions and turns and answers the two statements
+    /// `agent answers` writes, oldest first, whatever order they ask for.
+    ///
+    /// It makes the cut only when it is asked for, and otherwise answers the whole `events`.
+    struct Conversations {
+        sessions: Vec<Value>,
+        turns: Vec<Turn>,
+        calls: Vec<Value>,
+        answered_bytes: usize,
+    }
+
+    impl Conversations {
+        fn new(sessions: Vec<Value>, turns: Vec<Turn>) -> Self {
+            Self {
+                sessions,
+                turns,
+                calls: Vec::new(),
+                answered_bytes: 0,
+            }
+        }
+
+        fn send(&mut self, request: &Request) -> Response {
+            assert!(request.uri.ends_with("type=traces"), "{}", request.uri);
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let sql = body["query"]["sql"].as_str().unwrap().to_owned();
+            let size = usize::try_from(body["query"]["size"].as_u64().unwrap()).unwrap();
+            let opened = body["query"]["start_time"].as_u64().unwrap() * 1_000;
+            self.calls.push(body);
+            let newest = |rows: &mut Vec<Value>, key: &str| {
+                rows.sort_by_key(|row| std::cmp::Reverse(row[key].as_u64()));
+                rows.truncate(size);
+                rows.reverse();
+            };
+            let answer = if sql.contains("operation_name = 'gateway.session'") {
+                let mut spans: Vec<Value> = self
+                    .sessions
+                    .iter()
+                    .filter(|span| span["start_time"].as_u64().unwrap() >= opened)
+                    .filter(|span| {
+                        ["conversation_id", "conversation_thread"]
+                            .iter()
+                            .all(|key| {
+                                sql.contains(&format!("{key} = '{}'", span[*key].as_str().unwrap()))
+                            })
+                    })
+                    .cloned()
+                    .collect();
+                newest(&mut spans, "end_time");
+                found(spans.iter().map(|span| select(&sql, span)).collect())
+            } else {
+                assert!(
+                    sql.contains("operation_name = 'prompt.model_turn'"),
+                    "{sql}"
+                );
+                let marker = r#"{"name":"agent.model.answer""#;
+                let cut = format!(
+                    "CASE WHEN strpos(events, '{marker}') > 0 THEN substr(events, strpos(events, '{marker}')) END AS answered"
+                );
+                let mut turns: Vec<Value> = self
+                    .turns
+                    .iter()
+                    .filter(|turn| sql.contains(&format!("'{:032x}'", turn.trace)))
+                    .map(|turn| {
+                        let events = turn.events();
+                        let answered = if sql.contains(&cut) {
+                            events.find(marker).map(|at| events[at..].to_owned())
+                        } else {
+                            Some(events)
+                        };
+                        json!({
+                            "trace_id": format!("{:032x}", turn.trace),
+                            "start_time": (NOW - turn.started * 1_000_000) * 1_000,
+                            "model_turn": turn.number.to_string(),
+                            "answered": answered,
+                        })
+                    })
+                    .collect();
+                newest(&mut turns, "start_time");
+                found(turns.into_iter().map(Some).collect())
+            };
+            self.answered_bytes += answer.body.len();
+            answer
+        }
+
+        fn try_read(&mut self, thread: &str, since: u64) -> Result<Value, ProviderError> {
+            let input = json!({"conversation":CHANNEL,"thread":thread,"sinceSeconds":since});
+            invoke_with("conversation-answers", input, &settings(), NOW, |request| {
+                Ok(self.send(&request))
+            })
+        }
+
+        fn read(&mut self, thread: &str) -> Value {
+            self.try_read(thread, 3_600).expect("an answer")
+        }
+    }
+
+    fn two_threads() -> Conversations {
+        Conversations::new(
+            vec![
+                session_span(1, CHANNEL, ONE, 900, 800),
+                session_span(2, CHANNEL, OTHER, 700, 600),
+                session_span(3, CHANNEL, ONE, 500, 400),
+            ],
+            vec![
+                Turn::new(1, 1, 890).said("first answer", &[]),
+                Turn::new(2, 1, 690).said("other answer", &[("other.tool", "{}")]),
+                Turn::new(3, 1, 490).said("", &[("gh.read", r#"{"number":7}"#)]),
+                Turn::new(3, 2, 450).said("second answer", &[]),
+            ],
+        )
+    }
+
+    #[test]
+    fn naming_one_thread_returns_only_its_answers_and_the_channel_alone_returns_neither() {
+        let mut store = two_threads();
+        assert_eq!(
+            store.read(ONE),
+            json!({
+                "rows": [
+                    {
+                        "traceId": format!("{:032x}", 3),
+                        "agent": "reviewer",
+                        "endedAtUs": NOW - 400_000_000,
+                        "answer": "second answer",
+                        "toolCalls": [{"name":"gh.read","arguments":r#"{"number":7}"#}],
+                    },
+                    {
+                        "traceId": format!("{:032x}", 1),
+                        "agent": "reviewer",
+                        "endedAtUs": NOW - 800_000_000,
+                        "answer": "first answer",
+                        "toolCalls": [],
+                    },
+                ],
+                "returned": 2, "total": 2, "truncated": false, "omittedRows": 0,
+            })
+        );
+        assert_eq!(store.calls.len(), 2);
+        let other = store.read(OTHER);
+        assert_eq!(listed(&other), [2]);
+        assert_eq!(other["rows"][0]["answer"], "other answer");
+
+        // The channel alone: an empty list for one request, and no turn is asked for.
+        let mut store = two_threads();
+        let empty = json!({"rows":[],"returned":0,"total":0,"truncated":false,"omittedRows":0});
+        assert_eq!(store.read(""), empty);
+        assert_eq!(store.calls.len(), 1);
+        // Leaving the thread out is the same read.
+        let input = json!({"conversation":CHANNEL,"sinceSeconds":3600});
+        let unnamed = invoke_with("conversation-answers", input, &settings(), NOW, |request| {
+            Ok(store.send(&request))
+        });
+        assert_eq!(unnamed.expect("an answer"), empty);
+        // What was said outside every thread is the channel's own.
+        store.sessions.push(session_span(4, CHANNEL, "", 300, 200));
+        assert_eq!(listed(&store.read("")), [4]);
+        assert_eq!(listed(&store.read(OTHER)), [2]);
+    }
+
+    #[test]
+    fn a_conversation_named_in_capitals_is_read_as_recorded() {
+        let mut store = two_threads();
+        let input = json!({"conversation":"C0EXAMPLE","thread":ONE,"sinceSeconds":3600});
+        let answer = invoke_with("conversation-answers", input, &settings(), NOW, |request| {
+            Ok(store.send(&request))
+        });
+        assert_eq!(listed(&answer.expect("an answer")), [3, 1]);
+    }
+
+    #[test]
+    fn a_message_of_many_turns_gives_the_last_answer_and_every_tool_call_in_order() {
+        // Eleven turns, so that turn 10 and turn 2 sort differently as text.
+        let arguments: Vec<String> = (1..=11)
+            .map(|turn| format!(r#"{{"turn":{turn}}}"#))
+            .collect();
+        let mut turns: Vec<Turn> = (1..=11_u32)
+            .map(|number| {
+                let arguments = arguments[number as usize - 1].as_str();
+                Turn::new(1, number, 900 - u64::from(number)).said(
+                    "working on it",
+                    &[("a.read", arguments), ("b.read", arguments)],
+                )
+            })
+            .collect();
+        turns.push(Turn::new(1, 12, 880).said("done", &[]));
+        let sessions = vec![session_span(1, CHANNEL, ONE, 900, 800)];
+        let mut store = Conversations::new(sessions, turns);
+        let answer = store.read(ONE);
+        assert_eq!(answer["rows"][0]["answer"], "done");
+        let expected: Vec<Value> = arguments
+            .iter()
+            .flat_map(|arguments| {
+                ["a.read", "b.read"].map(|name| json!({"name":name,"arguments":arguments}))
+            })
+            .collect();
+        assert_eq!(answer["rows"][0]["toolCalls"], json!(expected));
+
+        // An earlier turn's text is not the final answer when the last turn recorded none.
+        store.turns.push(Turn::new(1, 13, 870));
+        let answer = store.read(ONE);
+        assert!(answer["rows"][0]["answer"].is_null(), "{answer}");
+        assert_eq!(answer["rows"][0]["toolCalls"], json!(expected));
+    }
+
+    #[test]
+    fn a_long_prompt_is_neither_fetched_nor_shown() {
+        let mut turns = vec![
+            Turn::new(1, 1, 890).said("", &[("gh.read", r#"{"number":7}"#)]),
+            Turn::new(1, 2, 880).said("short answer", &[]),
+            // No answer to cut to, which must not mean the whole string.
+            Turn::new(2, 1, 490),
+        ];
+        for turn in &mut turns {
+            turn.prompt = format!("{PROMPT} {} {TOOL_OUTPUT}", "x".repeat(500 * 1024));
+            assert!(turn.events().len() > 500 * 1024);
+        }
+        let sessions = vec![
+            session_span(1, CHANNEL, ONE, 900, 800),
+            session_span(2, CHANNEL, ONE, 500, 400),
+        ];
+        let mut store = Conversations::new(sessions, turns);
+        let answer = store.read(ONE);
+        assert!(store.answered_bytes < 4 * 1024, "{}", store.answered_bytes);
+        assert!(answer["rows"][0]["answer"].is_null());
+        assert_eq!(answer["rows"][1]["answer"], "short answer");
+        let text = answer.to_string();
+        for hidden in [PROMPT, TOOL_OUTPUT, "IMITATION", "xxx"] {
+            assert!(!text.contains(hidden), "{hidden}");
+        }
+    }
+
+    #[test]
+    fn answers_are_kept_by_when_the_message_ended() {
+        let sessions = vec![
+            // Started before the one-hour lookback and finished inside it.
+            session_span(1, CHANNEL, ONE, 7_200, 3_599),
+            // Finished before it opened.
+            session_span(2, CHANNEL, ONE, 7_200, 3_601),
+        ];
+        let turns = vec![
+            Turn::new(1, 1, 7_100).said("kept", &[]),
+            Turn::new(2, 1, 7_100).said("too old", &[]),
+        ];
+        let mut store = Conversations::new(sessions, turns);
+        let answer = store.read(ONE);
+        assert_eq!(listed(&answer), [1]);
+        assert_eq!(answer["rows"][0]["answer"], "kept");
+        assert_eq!(answer["truncated"], false);
+        for call in &store.calls {
+            assert_eq!(call["query"]["start_time"], NOW - 7 * 3_600 * 1_000_000);
+            assert_eq!(call["query"]["end_time"], NOW);
+        }
+        assert!(
+            !store.calls[1]["query"]["sql"]
+                .to_string()
+                .contains(&format!("{:032x}", 2))
+        );
+        assert_eq!(listed(&store.try_read(ONE, 86_400).unwrap()), [1, 2]);
+    }
+
+    #[test]
+    fn more_messages_or_turns_than_one_read_takes_is_reported_truncated() {
+        for (messages, truncated) in [(200, false), (201, true)] {
+            let sessions = (1..=messages)
+                .map(|trace| {
+                    let started = 3_000 - u64::from(trace) * 10;
+                    session_span(trace, CHANNEL, ONE, started, started - 5)
+                })
+                .collect();
+            let answer = Conversations::new(sessions, vec![]).read(ONE);
+            assert_eq!(answer["returned"], 200);
+            assert_eq!(answer["rows"][0]["traceId"], format!("{messages:032x}"));
+            assert_eq!(answer["truncated"], truncated);
+            assert_eq!(answer["total"].is_null(), truncated);
+        }
+        // Past the turn limit the older message would be missing its first turn, so it is left out.
+        for (older, rows) in [(400, vec![2, 1]), (401, vec![2])] {
+            let sessions = vec![
+                session_span(1, CHANNEL, ONE, 3_000, 2_000),
+                session_span(2, CHANNEL, ONE, 1_900, 1_000),
+            ];
+            let turns = (1..=older)
+                .map(|number| Turn::new(1, number, 2_900 - u64::from(number)))
+                .chain((1..=600).map(|number| Turn::new(2, number, 1_800 - u64::from(number))))
+                .map(|turn| turn.said("ok", &[]))
+                .collect();
+            let answer = Conversations::new(sessions, turns).read(ONE);
+            assert_eq!(listed(&answer), rows);
+            assert_eq!(answer["truncated"], older == 401);
+            assert_eq!(answer["total"].is_null(), older == 401);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_answer_fails_the_read_and_names_its_trace() {
+        let trace = format!("{:032x}", 1);
+        let sessions = json!({"hits":[session_span(1, CHANNEL, ONE, 900, 800)]}).to_string();
+        for answered in [
+            r#"{"name":"agent.model.answer","answer":"cut sho"#,
+            r#"{"name":"agent.model.answer","answer":"x","tool_calls":"[{"}]"#,
+        ] {
+            let turns = json!({"hits":[{"trace_id":trace,"start_time":NOW,"answered":answered}]})
+                .to_string();
+            let input = json!({"conversation":CHANNEL,"thread":ONE,"sinceSeconds":3600});
+            let (result, _) = capture("conversation-answers", input, &[&sessions, &turns]);
+            let error = result.expect_err("unreadable");
+            assert_eq!(error.code, "upstream-failure");
+            assert!(error.message.contains(&trace), "{error}");
+            assert!(error.message.contains("EOF while parsing"), "{error}");
         }
     }
 
@@ -1137,6 +1627,32 @@ mod tests {
             (
                 "person-sessions",
                 json!({"person":"al' OR '1'='1", "sinceSeconds":300}),
+            ),
+            ("conversation-answers", json!({"sinceSeconds":300})),
+            (
+                "conversation-answers",
+                json!({"thread":ONE, "sinceSeconds":300}),
+            ),
+            (
+                "conversation-answers",
+                json!({"conversation":"", "sinceSeconds":300}),
+            ),
+            ("conversation-answers", json!({"conversation":CHANNEL})),
+            (
+                "conversation-answers",
+                json!({"conversation":CHANNEL, "sinceSeconds":86401}),
+            ),
+            (
+                "conversation-answers",
+                json!({"conversation":"c' OR '1'='1", "sinceSeconds":300}),
+            ),
+            (
+                "conversation-answers",
+                json!({"conversation":CHANNEL, "thread":"1'--", "sinceSeconds":300}),
+            ),
+            (
+                "conversation-answers",
+                json!({"conversation":"c".repeat(257), "sinceSeconds":300}),
             ),
         ] {
             let error = invoke_with(name, input, &settings(), NOW, |_request| {

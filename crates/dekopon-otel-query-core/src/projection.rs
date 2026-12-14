@@ -7,8 +7,10 @@
 //! raw policy identifiers and digests, principal/subject/channel/transport identifiers, endpoints
 //! and paths, and every carrier of conversation text.
 //!
-//! `agent sessions` is the one exception, under its own capability: it filters on `principal` and
-//! reads `conversation` to derive an opaque key. Neither value reaches its output.
+//! Two words are exceptions, each under its own capability. `agent sessions` filters on `principal`
+//! and reads `conversation_id` and `conversation_thread` to derive an opaque key; none of them
+//! reaches its output. `agent answers` filters on the same two conversation columns and returns the
+//! answers and tool calls of the one conversation the caller named, never its prompts.
 //!
 //! `openobserve sql` and `openobserve search` are deliberately *not* filtered by this list. They
 //! return whatever the statement selects, transcripts included, which is why both are Medium risk
@@ -34,7 +36,10 @@ pub const FORBIDDEN_COLUMNS: &[&str] = &[
     "principal",
     "subject",
     "channel",
-    "conversation",
+    "conversation_id",
+    "conversation_thread",
+    "conversation_kind",
+    "conversation_container",
     "transport",
     "via",
     // Policy material.
@@ -97,6 +102,8 @@ mod tests {
             "secret_sink",
             "path",
             "subject",
+            "conversation_id",
+            "conversation_thread",
             "http_calls",
         ] {
             assert!(is_forbidden(forbidden), "{forbidden} was allowed");

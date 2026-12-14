@@ -21,16 +21,21 @@ fn manifest_fixture_matches_the_typed_manifest() {
 }
 
 #[test]
-fn three_words_and_five_closed_low_risk_reads() {
+fn three_words_and_six_closed_reads_of_which_only_answers_is_medium_risk() {
     let manifest = provider::manifest::<OpenObserveProvider>().expect("typed manifest");
     assert_eq!(manifest.command_words, ["openobserve", "agent", "broker"]);
-    assert_eq!(manifest.capabilities.len(), 5);
+    assert_eq!(manifest.capabilities.len(), 6);
     for capability in manifest.capabilities {
         assert_eq!(
             capability.effect,
             dekopon_provider_sdk::EffectKind::ReadOnly
         );
-        assert_eq!(capability.risk, dekopon_provider_sdk::RiskLevel::Low);
+        let risk = if capability.id.as_str() == "openobserve.conversation-answers" {
+            dekopon_provider_sdk::RiskLevel::Medium
+        } else {
+            dekopon_provider_sdk::RiskLevel::Low
+        };
+        assert_eq!(capability.risk, risk);
         assert_eq!(capability.input_schema["additionalProperties"], false);
         for forbidden in ["url", "baseUrl", "endpoint", "org", "stream", "sql"] {
             assert!(
@@ -42,6 +47,7 @@ fn three_words_and_five_closed_low_risk_reads() {
         if [
             "openobserve.trace",
             "openobserve.person-sessions",
+            "openobserve.conversation-answers",
             "openobserve.broker-providers",
         ]
         .contains(&capability.id.as_str())

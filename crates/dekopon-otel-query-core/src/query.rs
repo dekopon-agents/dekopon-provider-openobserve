@@ -35,6 +35,16 @@ pub const MAX_SESSIONS: u32 = 50;
 /// The second query scopes by `trace_id IN (…)`, so this is a request-body budget: 200 quoted ids
 /// fit inside a 16 KiB `maxRequestBytes`. More traces than this sets `truncated`.
 pub const MAX_PERSON_TRACES: u32 = 200;
+/// How many of one conversation's messages one `agent answers` reads.
+///
+/// The second query scopes by `trace_id IN (…)`, so this is the same request-body budget as
+/// [`MAX_PERSON_TRACES`]. More messages than this sets `truncated`.
+pub const MAX_CONVERSATION_MESSAGES: u32 = 200;
+/// How many model turns one `agent answers` reads across those messages.
+///
+/// Past this the oldest turns are missing, so the messages they belong to are left out whole and
+/// `truncated` is set.
+pub const MAX_CONVERSATION_TURNS: u32 = 1_000;
 /// Maximum aggregate groups returned.
 pub const MAX_GROUPS: u32 = 50;
 /// Default aggregate groups returned.
@@ -252,6 +262,22 @@ pub struct PersonSessionsQuery {
     pub person: String,
 }
 
+/// What an agent answered in one conversation, and the tools it called to get there.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ConversationAnswersQuery {
+    /// Where, and how long ago a message may have been finished.
+    #[serde(flatten)]
+    pub scope: Scope,
+    /// The conversation's recorded id. On a threaded transport this is the channel, which many
+    /// people share.
+    pub conversation: String,
+    /// The thread within it. Empty, the default, is how dekopon records "no thread", so leaving it
+    /// out reads only what was said outside every thread.
+    #[serde(default)]
+    pub thread: String,
+}
+
 /// The fleet views, all three of them.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -300,6 +326,8 @@ pub enum Query {
     AgentStats(AgentStatsQuery),
     /// `agent sessions`.
     PersonSessions(PersonSessionsQuery),
+    /// `agent answers`.
+    ConversationAnswers(ConversationAnswersQuery),
     /// `broker providers`, `broker usage`, `broker denials`.
     Broker(BrokerQuery),
 }
@@ -313,6 +341,7 @@ impl Query {
             Self::Trace(query) => &query.scope,
             Self::AgentStats(query) => &query.scope,
             Self::PersonSessions(query) => &query.scope,
+            Self::ConversationAnswers(query) => &query.scope,
             Self::Broker(query) => &query.scope,
         }
     }
@@ -341,6 +370,14 @@ impl Query {
                 query.scope.validate()?;
                 check_row_window(&query.scope)?;
                 check_person(&query.person)?;
+            }
+            Self::ConversationAnswers(query) => {
+                query.scope.validate()?;
+                check_row_window(&query.scope)?;
+                query.conversation = check_conversation("--conversation", &query.conversation)?;
+                if !query.thread.is_empty() {
+                    query.thread = check_conversation("--thread", &query.thread)?;
+                }
             }
             Self::Broker(query) => {
                 query.scope.validate()?;
@@ -484,6 +521,28 @@ fn check_person(person: &str) -> Result<(), QueryError> {
         ));
     }
     Ok(())
+}
+
+/// The longest conversation or thread id accepted.
+pub const MAX_CONVERSATION_ID: usize = 256;
+
+/// Checks a conversation or thread id and folds it to lowercase.
+///
+/// Every id dekopon has been seen to record is lowercase, while a chat client shows some in
+/// capitals; unfolded, one of those would match nothing and read as an empty conversation. The
+/// alphabet leaves out quotes and backslash, so an id cannot end the SQL literal it is compared in.
+fn check_conversation(flag: &str, id: &str) -> Result<String, QueryError> {
+    if id.is_empty()
+        || id.len() > MAX_CONVERSATION_ID
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'\'' | b'"' | b'\\'))
+    {
+        return Err(QueryError::invalid(format!(
+            "{flag}: expected the recorded id, 1 to {MAX_CONVERSATION_ID} printable ASCII characters without spaces, quotes, or backslashes"
+        )));
+    }
+    Ok(id.to_ascii_lowercase())
 }
 
 /// The whole SQL policy: one statement, starting with `SELECT`, with no embedded `;`.

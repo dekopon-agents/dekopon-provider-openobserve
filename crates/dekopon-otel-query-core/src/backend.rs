@@ -77,8 +77,8 @@ fn transport(error: HttpError) -> QueryError {
         Code::Tls => "the TLS handshake with the store failed",
         Code::Timeout => "the store did not answer within the constraint set's timeoutMs",
         Code::ResponseTooLarge => {
-            "the answer exceeded maxResponseBytes; lower --limit or narrow \
-             the projection"
+            "the answer exceeded maxResponseBytes; lower --limit or shorten \
+             --since"
         }
         Code::RequestTooLarge => "the statement exceeded maxRequestBytes",
         Code::InvalidUri => "the store URL was rejected as malformed",
