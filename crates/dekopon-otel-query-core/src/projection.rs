@@ -7,6 +7,9 @@
 //! raw policy identifiers and digests, principal/subject/channel/transport identifiers, endpoints
 //! and paths, and every carrier of conversation text.
 //!
+//! `agent sessions` is the one exception, under its own capability: it filters on `principal` and
+//! reads `conversation` to derive an opaque key. Neither value reaches its output.
+//!
 //! `openobserve sql` and `openobserve search` are deliberately *not* filtered by this list. They
 //! return whatever the statement selects, transcripts included, which is why both are Medium risk
 //! and why #250 grants them to an operator's own agent alone. Projecting them would be a bound a

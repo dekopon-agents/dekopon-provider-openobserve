@@ -92,6 +92,51 @@
       }
     },
     {
+      "id": "openobserve.person-sessions",
+      "description": "One named person's finished sessions within 24 hours, without conversation text",
+      "effect": "read-only",
+      "risk": "Low",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "default": "json",
+            "description": "One JSON object or a fixed-width table; both carry truncation information.",
+            "enum": [
+              "json",
+              "table"
+            ],
+            "type": "string"
+          },
+          "maxOutputBytes": {
+            "default": 65536,
+            "description": "Fit the result under this many bytes; the grant's ceiling is authoritative.",
+            "maximum": 1048576,
+            "minimum": 1024,
+            "type": "integer"
+          },
+          "person": {
+            "description": "The person's broker principal. Cedar cannot compare it against the caller; a grant can name any person.",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[a-z0-9._-]+$",
+            "type": "string"
+          },
+          "sinceSeconds": {
+            "description": "How far back to look, in seconds; at most 24 hours.",
+            "maximum": 86400,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "person",
+          "sinceSeconds"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "id": "openobserve.broker-providers",
       "description": "Broker boot and loaded providers within 24 hours",
       "effect": "read-only",

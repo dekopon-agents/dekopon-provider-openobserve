@@ -4,7 +4,7 @@ use std::io::Write;
 
 use dekopon_otel_query_core::grammar::Commands;
 use dekopon_otel_query_core::query::{
-    AgentStatsQuery, BrokerQuery, BrokerView, Query, QueryError, TraceQuery,
+    AgentStatsQuery, BrokerQuery, BrokerView, PersonSessionsQuery, Query, QueryError, TraceQuery,
 };
 use dekopon_provider_sdk::provider::endpoint::Base;
 use dekopon_provider_sdk::provider::{
@@ -26,6 +26,8 @@ pub struct OpenObserveProvider;
 pub struct Trace;
 /// One fixed-window agent aggregate.
 pub struct AgentStats;
+/// One person's finished sessions.
+pub struct PersonSessions;
 /// One broker boot and provider row read.
 pub struct BrokerProviders;
 /// One fixed-window broker aggregate.
@@ -58,6 +60,17 @@ pub struct TraceInput {
 /// One agent, over an immutable five-minute window.
 pub struct AgentInput {
     agent: String,
+    #[serde(default)]
+    format: dekopon_otel_query_core::query::Format,
+    #[serde(default = "default_output")]
+    max_output_bytes: usize,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+/// One person, and how long ago their sessions may have ended.
+pub struct PersonSessionsInput {
+    person: String,
+    since_seconds: u64,
     #[serde(default)]
     format: dekopon_otel_query_core::query::Format,
     #[serde(default = "default_output")]
@@ -114,6 +127,11 @@ macro_rules! schema {
 schema!(TraceInput, "TraceInput", manifest::trace_schema());
 schema!(AgentInput, "AgentInput", manifest::agent_stats_schema());
 schema!(
+    PersonSessionsInput,
+    "PersonSessionsInput",
+    manifest::person_sessions_schema()
+);
+schema!(
     ProvidersInput,
     "ProvidersInput",
     manifest::broker_schema(&["providers"], false)
@@ -130,13 +148,20 @@ impl Provider for OpenObserveProvider {
     const DESCRIPTION: &'static str =
         "Reads configured OpenObserve telemetry with bounded generated queries";
     type Args = Commands;
-    type Capabilities = (Trace, AgentStats, BrokerProviders, BrokerUsage);
+    type Capabilities = (
+        Trace,
+        AgentStats,
+        PersonSessions,
+        BrokerProviders,
+        BrokerUsage,
+    );
     fn propose(args: Self::Args, _stdin_piped: bool) -> Result<Proposal<Self>, Usage> {
         let (name, input) =
             dekopon_otel_query_core::grammar::proposal(args.action).map_err(Usage::new)?;
         match name {
             "trace" => typed::<TraceInput, Trace>(input),
             "agent-stats" => typed::<AgentInput, AgentStats>(input),
+            "person-sessions" => typed::<PersonSessionsInput, PersonSessions>(input),
             "broker-providers" => typed::<ProvidersInput, BrokerProviders>(input),
             "broker-usage" => typed::<UsageInput, BrokerUsage>(input),
             _ => Err(Usage::new("unknown action")),
@@ -251,6 +276,9 @@ where
         "agent-stats" => {
             Query::AgentStats(serde_json::from_value::<AgentStatsQuery>(value).map_err(invalid)?)
         }
+        "person-sessions" => Query::PersonSessions(
+            serde_json::from_value::<PersonSessionsQuery>(value).map_err(invalid)?,
+        ),
         "broker-providers" | "broker-usage" => {
             let query: BrokerQuery = serde_json::from_value(value).map_err(invalid)?;
             if (name == "broker-providers") != (query.view == BrokerView::Providers) {
@@ -312,6 +340,12 @@ capability!(
     "agent-stats",
     "One agent's fixed five-minute sessions, turns, and decisions",
     AgentInput
+);
+capability!(
+    PersonSessions,
+    "person-sessions",
+    "One named person's finished sessions within 24 hours, without conversation text",
+    PersonSessionsInput
 );
 capability!(
     BrokerProviders,
@@ -448,6 +482,7 @@ mod tests {
         for (action, expected) in [
             ("trace", "Usage: openobserve trace"),
             ("stats", "Usage: agent stats"),
+            ("sessions", "Usage: agent sessions"),
             ("providers", "Usage: broker providers"),
             ("usage", "Usage: broker usage"),
             ("denials", "Usage: broker denials"),
@@ -465,6 +500,13 @@ mod tests {
                 assert_eq!(status, 0);
                 assert!(stderr.is_empty());
                 assert!(stdout.contains(expected), "{action}: {stdout}");
+                if action == "sessions" && help == "--help" {
+                    let text = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+                    assert!(
+                        text.contains("a session that asked the broker for nothing is not listed"),
+                        "{stdout}"
+                    );
+                }
                 if action == "stats" {
                     for spelling in [
                         "agent stats",
@@ -501,6 +543,13 @@ mod tests {
                 300,
             ),
             (
+                vec!["sessions", "--person", "alice", "--since", "24h"],
+                "openobserve.person-sessions",
+                201,
+                // Six hours before the lookback, to find a session that straddles its start.
+                108_000,
+            ),
+            (
                 vec!["providers", "--since", "24h"],
                 "openobserve.broker-providers",
                 2,
@@ -533,6 +582,9 @@ mod tests {
             );
         }
         for argv in [
+            vec!["sessions", "--person", "alice"],
+            vec!["sessions", "--since", "1h"],
+            vec!["sessions", "--person", "alice", "--since", "86401s"],
             vec!["stats", "--since", "1h", "--agent", "reviewer"],
             vec!["usage", "--by", "agent"],
             vec!["providers", "--since", "86401s"],
@@ -600,6 +652,184 @@ mod tests {
             Ok(response(
                 &json!({"hits":hits,"total":hits.len()}).to_string(),
             ))
+        }
+    }
+
+    /// One session in the two-person store, and when it started and ended, in seconds before `NOW`.
+    struct Recorded {
+        trace: u32,
+        person: Option<&'static str>,
+        conversation: Value,
+        started: u64,
+        ended: u64,
+    }
+
+    /// A store that holds `sessions` and answers the two statements `agent sessions` writes.
+    ///
+    /// It applies the search window the way OpenObserve does, to when a record was made and when a
+    /// span started, and answers spans in recorded order.
+    fn person_store(sessions: &[Recorded], calls: &mut Vec<Value>, request: &Request) -> Response {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        let sql = body["query"]["sql"].as_str().unwrap().to_owned();
+        let start = body["query"]["start_time"].as_u64().unwrap();
+        let at = |before: u64| NOW - before * 1_000_000;
+        let found = sessions
+            .iter()
+            .filter(|session| at(session.started) >= start);
+        let hits: Vec<Value> = if request.uri.ends_with("type=logs") {
+            found
+                .filter(|session| {
+                    session
+                        .person
+                        .is_some_and(|person| sql.contains(&format!("principal = '{person}'")))
+                })
+                .map(|session| {
+                    json!({"trace_id":format!("{:032x}", session.trace),"decided_at":at(session.started)})
+                })
+                .collect()
+        } else {
+            found
+                .filter(|session| sql.contains(&format!("'{:032x}'", session.trace)))
+                .map(|session| {
+                    json!({
+                        "trace_id": format!("{:032x}", session.trace),
+                        "agent": "reviewer",
+                        "conversation": session.conversation,
+                        "end_time": at(session.ended) * 1_000,
+                    })
+                })
+                .collect()
+        };
+        calls.push(body);
+        response(&json!({"total":hits.len(),"hits":hits}).to_string())
+    }
+
+    fn two_people() -> Vec<Recorded> {
+        let session = |trace, person, conversation: &str, started, ended| Recorded {
+            trace,
+            person,
+            conversation: json!(conversation),
+            started,
+            ended,
+        };
+        vec![
+            session(1, Some("alice"), "15550100", 900, 800),
+            session(2, Some("bob"), "bob-room", 700, 650),
+            session(3, Some("alice"), "alice-room", 600, 100),
+            session(4, Some("alice"), "15550100", 500, 400),
+            // Nobody asked the broker for anything, so nobody can be named.
+            session(5, None, "15550100", 300, 200),
+            // Started before a one-hour lookback and finished inside it.
+            session(6, Some("alice"), "alice-room", 7_200, 3_000),
+            // Finished before a one-hour lookback opened.
+            session(7, Some("alice"), "alice-room", 7_200, 3_601),
+        ]
+    }
+
+    fn sessions_of(person: &str, now: u64) -> (Value, Vec<Value>) {
+        let recorded = two_people();
+        let mut calls = Vec::new();
+        let answer = invoke_with(
+            "person-sessions",
+            json!({"person":person,"sinceSeconds":3600}),
+            &settings(),
+            now,
+            |request| Ok(person_store(&recorded, &mut calls, &request)),
+        )
+        .expect("an answer");
+        (answer, calls)
+    }
+
+    fn listed(answer: &Value) -> Vec<u64> {
+        answer["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| u64::from_str_radix(row["traceId"].as_str().unwrap(), 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn one_persons_finished_sessions_are_listed_newest_first_and_name_nobody() {
+        let (alice, calls) = sessions_of("alice", NOW);
+        assert_eq!(listed(&alice), [3, 4, 1, 6]);
+        assert_eq!(calls.len(), 2);
+        for call in &calls {
+            assert_eq!(call["query"]["start_time"], NOW - 7 * 3_600 * 1_000_000);
+            assert_eq!(call["query"]["end_time"], NOW);
+        }
+        let rows = alice["rows"].as_array().unwrap();
+        for row in rows {
+            let keys: Vec<&String> = row.as_object().unwrap().keys().collect();
+            assert_eq!(keys, ["agent", "conversation", "endedAtUs", "traceId"]);
+        }
+        assert_eq!(rows[0]["agent"], "reviewer");
+        assert_eq!(rows[0]["endedAtUs"], NOW - 100_000_000);
+        assert_eq!(rows[0]["conversation"], rows[3]["conversation"]);
+        assert_eq!(rows[1]["conversation"], rows[2]["conversation"]);
+        assert_ne!(rows[0]["conversation"], rows[1]["conversation"]);
+        let text = alice.to_string();
+        for identity in ["alice", "bob", "15550100", "room"] {
+            assert!(!text.contains(identity), "{identity}: {text}");
+        }
+        assert_eq!(listed(&sessions_of("bob", NOW).0), [2]);
+    }
+
+    #[test]
+    fn the_same_sessions_read_again_later_give_the_same_output() {
+        let (first, _) = sessions_of("bob", NOW);
+        let (later, _) = sessions_of("bob", NOW + 60_000_000);
+        assert_eq!(first.to_string(), later.to_string());
+        // Two that ended together keep one order, whichever the store answers first.
+        let span = |trace: u32| json!({"trace_id":format!("{trace:032x}"),"agent":"reviewer","conversation":null,"end_time":NOW * 1_000});
+        let traces = json!({"hits":[span(1), span(2)]}).to_string();
+        let read = |spans: Value| {
+            let spans = json!({ "hits": spans }).to_string();
+            let input = json!({"person":"alice","sinceSeconds":300});
+            capture("person-sessions", input, &[&traces, &spans])
+                .0
+                .expect("an answer")
+        };
+        let answer = read(json!([span(1), span(2)]));
+        assert_eq!(answer, read(json!([span(2), span(1)])));
+        assert!(answer["rows"][0]["conversation"].is_null());
+    }
+
+    #[test]
+    fn a_person_with_no_sessions_gets_an_empty_list() {
+        let (answer, calls) = sessions_of("carol", NOW);
+        assert_eq!(
+            answer,
+            json!({"rows":[],"returned":0,"total":0,"truncated":false,"omittedRows":0})
+        );
+        assert_eq!(calls.len(), 1);
+    }
+
+    #[test]
+    fn a_person_with_more_traces_than_one_read_takes_is_reported_truncated() {
+        for (traces, truncated) in [(200, false), (201, true)] {
+            let recorded: Vec<Recorded> = (1..=traces)
+                .map(|trace| Recorded {
+                    trace,
+                    person: Some("alice"),
+                    conversation: Value::Null,
+                    started: 60,
+                    ended: 30,
+                })
+                .collect();
+            let mut calls = Vec::new();
+            let answer = invoke_with(
+                "person-sessions",
+                json!({"person":"alice","sinceSeconds":300}),
+                &settings(),
+                NOW,
+                |request| Ok(person_store(&recorded, &mut calls, &request)),
+            )
+            .expect("an answer");
+            assert_eq!(answer["returned"], 200);
+            assert_eq!(answer["truncated"], truncated);
+            assert_eq!(answer["total"].is_null(), truncated);
+            assert_eq!(calls[0]["query"]["size"], 201);
         }
     }
 
@@ -894,6 +1124,20 @@ mod tests {
                 json!({"view":"providers", "sinceSeconds":86401}),
             ),
             ("broker-usage", json!({"view":"usage", "by":"agent"})),
+            ("person-sessions", json!({"person":"alice"})),
+            (
+                "person-sessions",
+                json!({"person":"alice", "sinceSeconds":86401}),
+            ),
+            ("person-sessions", json!({"person":"", "sinceSeconds":300})),
+            (
+                "person-sessions",
+                json!({"person":"Alice", "sinceSeconds":300}),
+            ),
+            (
+                "person-sessions",
+                json!({"person":"al' OR '1'='1", "sinceSeconds":300}),
+            ),
         ] {
             let error = invoke_with(name, input, &settings(), NOW, |_request| {
                 panic!("HTTP on invalid input")

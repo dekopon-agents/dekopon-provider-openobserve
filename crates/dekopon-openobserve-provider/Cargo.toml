@@ -16,6 +16,7 @@ dekopon-otel-query-core = { path = "../dekopon-otel-query-core" }
 dekopon-provider-sdk.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "=0.11.0"
 
 [dev-dependencies]
 dekopon-provider-sdk-testkit = "=0.106.0"
