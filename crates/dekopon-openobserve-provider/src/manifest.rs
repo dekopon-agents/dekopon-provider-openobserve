@@ -1,4 +1,4 @@
-//! Closed input schemas derived by the SDK from these four typed capability inputs.
+//! Closed input schemas derived by the SDK from these five typed capability inputs.
 use dekopon_otel_query_core::fit::{
     DEFAULT_MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES_CEILING, MIN_OUTPUT_BYTES,
 };
@@ -56,6 +56,16 @@ pub(crate) fn agent_stats_schema() -> Value {
         "description": "Cedar cannot compare the named agent against context.agent; a grant can name any agent."
     }));
     schema(properties, &["agent"])
+}
+/// One person's finished sessions schema.
+pub(crate) fn person_sessions_schema() -> Value {
+    let mut properties = scope_properties(true);
+    properties.insert("person".into(), json!({
+        "type": "string", "minLength": 1, "maxLength": 128,
+        "pattern": "^[a-z0-9._-]+$",
+        "description": "The person's broker principal. Cedar cannot compare it against the caller; a grant can name any person."
+    }));
+    schema(properties, &["person", "sinceSeconds"])
 }
 /// Broker row and aggregate input schemas.
 pub(crate) fn broker_schema(views: &[&str], grouped: bool) -> Value {

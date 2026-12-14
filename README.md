@@ -43,18 +43,29 @@ host messages; upstream error bodies are not shown to the model.
 |---|---|---:|
 | `openobserve.trace` | `openobserve trace --since 1h <TRACE-ID>` | 1 |
 | `openobserve.agent-stats` | `agent stats --agent <ID>` | 3 |
+| `openobserve.person-sessions` | `agent sessions --person <PRINCIPAL> --since 1h` | 2 |
 | `openobserve.broker-providers` | `broker providers --since 1d` | 2 |
 | `openobserve.broker-usage` | `broker usage --by capability`, `broker denials` | 1 |
 
 `openobserve stats --agent <ID>` runs the same `openobserve.agent-stats` capability as `agent stats`.
 
-All four return explicitly projected fields, not conversation text, span events, policy IDs,
+All five return explicitly projected fields, not conversation text, span events, policy IDs,
 credential names or paths. **There is no `openobserve.search`, `openobserve sql`, `search --where`,
 or SQL-bearing input field.** Both command parsing and direct invocation reject attempts to supply
 these. A future raw-SQL tool would require an explicit, wider authorization decision; attaching a
 stream name to arbitrary SQL would not enforce a stream boundary.
 
-Only trace and provider row reads accept `--since` (1 second through 24 hours); all aggregate
+`agent sessions` lists one person's finished sessions, newest first, as `traceId`, `agent`,
+`endedAtUs` and `conversation`. It has its own capability because it is the one read that says who
+was talking: the caller names a person by their broker principal, Cedar cannot compare that name
+against the caller, and so a grant can name any person. The answer repeats no name, and
+`conversation` is a hash that only tells which sessions belong together. A session is tied to a
+person by the broker's decision records in the same trace, so one that asked the broker for nothing
+is not listed, and neither is one that started more than six hours before the `--since` window
+opened. Reading again gives the same output until a session finishes or leaves the window. At most
+200 of the person's traces are read; past that `truncated` is true.
+
+Only trace, session and provider row reads accept `--since` (1 second through 24 hours); all aggregate
 queries use exactly five minutes measured against one clock read per authorized invoke. This
 short slice does not guarantee a memory bound under an ingestion spike. All commands accept
 `--format json|table` and `--max-output-bytes`; trace has `--limit` (1–500), and usage/denials

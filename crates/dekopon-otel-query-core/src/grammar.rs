@@ -12,7 +12,7 @@ use crate::window::parse_since;
     name = "openobserve",
     version,
     about = "Bounded OpenObserve telemetry reads",
-    long_about = "Three words share this action grammar: openobserve trace --since <DURATION> <TRACE-ID>; agent stats --agent <ID>; broker providers --since <DURATION>; broker usage [--by provider|capability]; broker denials. Only trace and providers take --since (up to 24h). Stats, usage and denials use a fixed five-minute window. Per-actor grouping is not available."
+    long_about = "Three words share this action grammar: openobserve trace --since <DURATION> <TRACE-ID>; agent stats --agent <ID>; agent sessions --person <PRINCIPAL> --since <DURATION>; broker providers --since <DURATION>; broker usage [--by provider|capability]; broker denials. Only trace, sessions and providers take --since (up to 24h). Stats, usage and denials use a fixed five-minute window. Per-actor grouping is not available."
 )]
 pub struct Commands {
     /// The requested action.
@@ -49,6 +49,29 @@ pub enum Action {
         /// Agent identifier.
         #[arg(long)]
         agent: String,
+        /// json or table.
+        #[arg(long, default_value = "json", value_parser = ["json", "table"])]
+        format: String,
+        /// Output fitting ceiling.
+        #[arg(long, default_value_t = DEFAULT_MAX_OUTPUT_BYTES)]
+        max_output_bytes: usize,
+    },
+    /// One person's finished sessions, newest first, as trace id, agent, end time and conversation
+    /// key.
+    ///
+    /// A session is one message handled to the end. Sessions are tied to a person by the broker's
+    /// decision records in the same trace, so a session that asked the broker for nothing is not
+    /// listed. Nor is one that started more than 6h before the --since window opened. conversation
+    /// is an opaque key: sessions that share it belong to the same conversation, and null means the
+    /// session recorded none. endedAtUs is microseconds since the Unix epoch.
+    #[command(override_usage = "agent sessions [OPTIONS] --person <PERSON> --since <SINCE>")]
+    Sessions {
+        /// The person, as the principal the broker's policy names them by.
+        #[arg(long)]
+        person: String,
+        /// List sessions that ended at most this long ago, up to 24h (s, m, h, d).
+        #[arg(long)]
+        since: String,
         /// json or table.
         #[arg(long, default_value = "json", value_parser = ["json", "table"])]
         format: String,
@@ -127,6 +150,18 @@ pub fn proposal(action: Action) -> Result<(&'static str, Value), String> {
             "agent-stats",
             json!({"agent": agent}),
             None,
+            format,
+            max_output_bytes,
+        ),
+        Action::Sessions {
+            person,
+            since,
+            format,
+            max_output_bytes,
+        } => (
+            "person-sessions",
+            json!({"person": person}),
+            Some(since),
             format,
             max_output_bytes,
         ),

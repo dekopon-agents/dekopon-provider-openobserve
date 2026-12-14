@@ -21,10 +21,10 @@ fn manifest_fixture_matches_the_typed_manifest() {
 }
 
 #[test]
-fn three_words_and_four_closed_low_risk_reads() {
+fn three_words_and_five_closed_low_risk_reads() {
     let manifest = provider::manifest::<OpenObserveProvider>().expect("typed manifest");
     assert_eq!(manifest.command_words, ["openobserve", "agent", "broker"]);
-    assert_eq!(manifest.capabilities.len(), 4);
+    assert_eq!(manifest.capabilities.len(), 5);
     for capability in manifest.capabilities {
         assert_eq!(
             capability.effect,
@@ -39,8 +39,12 @@ fn three_words_and_four_closed_low_risk_reads() {
                     .is_none()
             );
         }
-        if capability.id.as_str() == "openobserve.trace"
-            || capability.id.as_str() == "openobserve.broker-providers"
+        if [
+            "openobserve.trace",
+            "openobserve.person-sessions",
+            "openobserve.broker-providers",
+        ]
+        .contains(&capability.id.as_str())
         {
             assert_eq!(
                 capability.input_schema["properties"]["sinceSeconds"]["maximum"],

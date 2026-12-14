@@ -30,6 +30,11 @@ pub const DEFAULT_STREAM: &str = "dekopon";
 /// even if a hostile upstream returns more hits than requested. More
 /// sessions than this in the window sets `truncated`.
 pub const MAX_SESSIONS: u32 = 50;
+/// How many of one person's traces one `agent sessions` reads.
+///
+/// The second query scopes by `trace_id IN (…)`, so this is a request-body budget: 200 quoted ids
+/// fit inside a 16 KiB `maxRequestBytes`. More traces than this sets `truncated`.
+pub const MAX_PERSON_TRACES: u32 = 200;
 /// Maximum aggregate groups returned.
 pub const MAX_GROUPS: u32 = 50;
 /// Default aggregate groups returned.
@@ -235,6 +240,18 @@ pub struct AgentStatsQuery {
     pub agent: String,
 }
 
+/// One person's finished sessions.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PersonSessionsQuery {
+    /// Where, and how long ago a session may have ended.
+    #[serde(flatten)]
+    pub scope: Scope,
+    /// The principal the broker's decision records name. Cedar cannot compare it against the
+    /// caller, so a grant lets its holder name any person.
+    pub person: String,
+}
+
 /// The fleet views, all three of them.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -281,6 +298,8 @@ pub enum Query {
     Trace(TraceQuery),
     /// `agent stats`.
     AgentStats(AgentStatsQuery),
+    /// `agent sessions`.
+    PersonSessions(PersonSessionsQuery),
     /// `broker providers`, `broker usage`, `broker denials`.
     Broker(BrokerQuery),
 }
@@ -293,6 +312,7 @@ impl Query {
             Self::Search(query) => &query.scope,
             Self::Trace(query) => &query.scope,
             Self::AgentStats(query) => &query.scope,
+            Self::PersonSessions(query) => &query.scope,
             Self::Broker(query) => &query.scope,
         }
     }
@@ -316,6 +336,11 @@ impl Query {
                 query.scope.validate()?;
                 check_fixed_window(&query.scope)?;
                 check_agent(&query.agent)?;
+            }
+            Self::PersonSessions(query) => {
+                query.scope.validate()?;
+                check_row_window(&query.scope)?;
+                check_person(&query.person)?;
             }
             Self::Broker(query) => {
                 query.scope.validate()?;
@@ -441,6 +466,22 @@ fn check_agent(agent: &str) -> Result<(), QueryError> {
         return Err(QueryError::invalid(format!(
             "--agent {agent}: expected an agent id of letters, digits, hyphen, or underscore"
         )));
+    }
+    Ok(())
+}
+
+/// Dekopon's own alphabet for a principal. A name outside it can never match a record, and an empty
+/// list would hide the mistake.
+fn check_person(person: &str) -> Result<(), QueryError> {
+    if person.is_empty()
+        || person.len() > 128
+        || !person.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'-' | b'_')
+        })
+    {
+        return Err(QueryError::invalid(
+            "--person: expected the broker's principal for them, in lowercase letters, digits, dot, hyphen, or underscore",
+        ));
     }
     Ok(())
 }

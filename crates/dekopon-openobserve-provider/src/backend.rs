@@ -20,11 +20,12 @@ use dekopon_otel_query_core::backend::Backend;
 use dekopon_otel_query_core::fit::fit_rows;
 use dekopon_otel_query_core::output::{AgentStats, Latency, Tokens, agent_stats, broker_providers};
 use dekopon_otel_query_core::query::{
-    BrokerView, MAX_SESSIONS, Query, QueryError, Signal, quote_literal,
+    BrokerView, MAX_PERSON_TRACES, MAX_SESSIONS, Query, QueryError, Signal, quote_literal,
 };
 use dekopon_otel_query_core::window::Window;
 use dekopon_provider_sdk::provider::{Request, Response};
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::wire;
 
@@ -35,6 +36,11 @@ const TURN_SPAN: &str = "prompt.model_turn";
 /// Broker provider loads precede the `broker_started` record in the same startup.
 const PROVIDER_LOAD_LEAD_SECONDS: u64 = 300;
 const MAX_PROVIDER_WINDOW_SECONDS: u64 = 86_400;
+/// How long before the lookback a session may have started and still be found by its end.
+///
+/// The store selects a span by when it started, so a session that straddles the start of the
+/// lookback is only found by searching from earlier.
+const SESSION_LEAD_SECONDS: u64 = 6 * 60 * 60;
 
 /// The OpenObserve `_search` backend, with the clock reading the plan was resolved against.
 pub(crate) struct OpenObserve {
@@ -49,6 +55,17 @@ impl OpenObserve {
 
     fn window(&self, query: &Query) -> Window {
         query.scope().window(self.now_us)
+    }
+
+    /// The lookback, opened [`SESSION_LEAD_SECONDS`] earlier.
+    fn session_window(&self, query: &Query) -> Window {
+        let window = self.window(query);
+        Window::between(
+            window
+                .start_us()
+                .saturating_sub(SESSION_LEAD_SECONDS * 1_000_000),
+            window.end_us(),
+        )
     }
 }
 
@@ -78,7 +95,7 @@ impl Backend for OpenObserve {
                 )
                 .map(Some),
                 1 => {
-                    let traces = trace_ids(&prior[0])?;
+                    let traces = trace_ids(&prior[0], MAX_SESSIONS)?;
                     if traces.is_empty() {
                         // No sessions means no turns, and an `IN ()` is not a statement. The
                         // decisions query still runs: a denial does not need a session to exist.
@@ -100,7 +117,7 @@ impl Backend for OpenObserve {
                     )
                     .map(Some)
                 }
-                2 if !trace_ids(&prior[0])?.is_empty() => wire::search(
+                2 if !trace_ids(&prior[0], MAX_SESSIONS)?.is_empty() => wire::search(
                     scope,
                     Signal::Logs,
                     &decisions_sql(&scope.stream, &stats.agent),
@@ -108,6 +125,31 @@ impl Backend for OpenObserve {
                     MAX_SESSIONS,
                 )
                 .map(Some),
+                _ => Ok(None),
+            },
+            Query::PersonSessions(sessions) => match prior.len() {
+                0 => wire::search(
+                    scope,
+                    Signal::Logs,
+                    &person_traces_sql(&scope.stream, &sessions.person),
+                    self.session_window(query),
+                    MAX_PERSON_TRACES + 1,
+                )
+                .map(Some),
+                1 => {
+                    let traces = trace_ids(&prior[0], MAX_PERSON_TRACES)?;
+                    if traces.is_empty() {
+                        return Ok(None);
+                    }
+                    wire::search(
+                        scope,
+                        Signal::Traces,
+                        &finished_sessions_sql(&scope.stream, &traces),
+                        self.session_window(query),
+                        MAX_PERSON_TRACES + 1,
+                    )
+                    .map(Some)
+                }
                 _ => Ok(None),
             },
             Query::Broker(broker) => match (broker.view, prior.len()) {
@@ -188,6 +230,7 @@ impl Backend for OpenObserve {
                     responses
                         .first()
                         .ok_or_else(|| QueryError::upstream("the store answered nothing"))?,
+                    MAX_SESSIONS,
                 )?;
                 let mut folded = AgentStats {
                     sessions: sessions.len() as u64,
@@ -223,6 +266,22 @@ impl Backend for OpenObserve {
                     &folded,
                     scope.max_output_bytes,
                 ))
+            }
+            Query::PersonSessions(_) => {
+                // A person with no traces costs one request and has no sessions.
+                let (spans, more) = match responses {
+                    [traces, spans] => {
+                        let (traces, _) = wire::hits(traces)?;
+                        let (spans, _) = wire::hits(spans)?;
+                        let most = MAX_PERSON_TRACES as usize;
+                        let more = traces.len() > most || spans.len() > most;
+                        (spans, more)
+                    }
+                    _ => (Vec::new(), false),
+                };
+                let rows = finished_sessions(&spans, self.window(query).start_us());
+                let total = if more { None } else { Some(rows.len() as u64) };
+                Ok(fit_rows(rows, total, scope.max_output_bytes))
             }
             Query::Broker(broker) => match broker.view {
                 BrokerView::Providers => {
@@ -283,6 +342,33 @@ fn sessions_sql(stream: &str, agent: &str) -> String {
          ORDER BY start_time DESC LIMIT {MAX_SESSIONS}",
         quote_literal(SESSION_SPAN),
         quote_literal(agent)
+    )
+}
+
+/// The traces one person is on, by the broker's decisions about them.
+///
+/// The person is named only in the `WHERE`, so nobody's name is in the answer. The filter also
+/// keeps the grouping to that one person's traces.
+fn person_traces_sql(stream: &str, person: &str) -> String {
+    format!(
+        "SELECT trace_id, max(_timestamp) AS decided_at FROM \"{stream}\" \
+         WHERE audit_event = 'broker.decision' AND principal = {} AND trace_id IS NOT NULL \
+         GROUP BY trace_id ORDER BY decided_at DESC, trace_id ASC LIMIT {}",
+        quote_literal(person),
+        MAX_PERSON_TRACES + 1
+    )
+}
+
+/// The session spans of those traces. A span is exported when it closes, so each one has finished.
+fn finished_sessions_sql(stream: &str, traces: &[String]) -> String {
+    let ids: Vec<String> = traces.iter().map(|id| quote_literal(id)).collect();
+    format!(
+        "SELECT trace_id, agent, conversation, end_time FROM \"{stream}\" \
+         WHERE operation_name = {} AND trace_id IN ({}) \
+         ORDER BY end_time DESC, trace_id ASC LIMIT {}",
+        quote_literal(SESSION_SPAN),
+        ids.join(", "),
+        MAX_PERSON_TRACES + 1
     )
 }
 
@@ -357,7 +443,54 @@ fn denials_sql(stream: &str, limit: u32) -> String {
     )
 }
 
-fn trace_ids(response: &Response) -> Result<Vec<String>, QueryError> {
+/// The sessions that ended at or after `since_us`, newest first, ties in trace order.
+///
+/// A span's `end_time` is nanoseconds; the output is microseconds, the unit of every other
+/// timestamp this provider emits.
+fn finished_sessions(spans: &[Value], since_us: u64) -> Vec<Value> {
+    let mut sessions: Vec<(u64, &str, &Value)> = spans
+        .iter()
+        .filter_map(|span| {
+            let trace_id = span.get("trace_id").and_then(Value::as_str)?;
+            Some((number(span, "end_time") / 1_000, trace_id, span))
+        })
+        .filter(|(ended_at, _, _)| *ended_at >= since_us)
+        .collect();
+    sessions.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(right.1)));
+    sessions
+        .into_iter()
+        .map(|(ended_at, trace_id, span)| {
+            json!({
+                "traceId": trace_id,
+                "agent": span.get("agent"),
+                "endedAtUs": ended_at,
+                "conversation": span.get("conversation").and_then(conversation_key),
+            })
+        })
+        .collect()
+}
+
+/// A stable opaque key for one conversation, or `None` when the span recorded none.
+///
+/// The recorded id is never shown: on some transports it is a phone number.
+fn conversation_key(conversation: &Value) -> Option<String> {
+    let id = match conversation {
+        Value::Null => return None,
+        Value::String(id) if id.is_empty() => return None,
+        Value::String(id) => id.clone(),
+        other => other.to_string(),
+    };
+    let digest = Sha256::digest(id.as_bytes());
+    Some(
+        digest
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
+}
+
+fn trace_ids(response: &Response, limit: u32) -> Result<Vec<String>, QueryError> {
     let (rows, _) = wire::hits(response)?;
     let mut unique = std::collections::HashSet::new();
     Ok(rows
@@ -365,7 +498,7 @@ fn trace_ids(response: &Response) -> Result<Vec<String>, QueryError> {
         .filter_map(|row| row.get("trace_id").and_then(Value::as_str))
         .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .filter(|id| unique.insert((*id).to_owned()))
-        .take(MAX_SESSIONS as usize)
+        .take(limit as usize)
         .map(str::to_owned)
         .collect())
 }
@@ -425,7 +558,8 @@ fn number(row: &Value, key: &str) -> u64 {
     }
 }
 
-/// Every column any planned statement names, for the projection test.
+/// Every column the planned statements name, for the projection test. The two for `agent sessions`
+/// have a test of their own.
 #[cfg(test)]
 pub(crate) fn planned_columns() -> Vec<&'static str> {
     vec![
@@ -464,11 +598,12 @@ pub(crate) fn planned_columns() -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use dekopon_otel_query_core::projection::first_forbidden;
+    use dekopon_otel_query_core::projection::{first_forbidden, is_forbidden};
 
     use super::{
-        boot_sql, decisions_sql, denials_sql, loaded_providers_sql, planned_columns, sessions_sql,
-        trace_sql, turns_sql, usage_sql,
+        boot_sql, conversation_key, decisions_sql, denials_sql, finished_sessions_sql,
+        loaded_providers_sql, person_traces_sql, planned_columns, sessions_sql, trace_sql,
+        turns_sql, usage_sql,
     };
 
     /// The whole exclusion list, against every column any statement in this file names.
@@ -493,6 +628,8 @@ mod tests {
             loaded_providers_sql("dekopon"),
             usage_sql("dekopon", "provider", 50),
             denials_sql("dekopon", 50),
+            person_traces_sql("dekopon", "alice"),
+            finished_sessions_sql("dekopon", &["0af7651916cd43dd8448eb211c80319c".to_owned()]),
         ];
         for statement in &statements {
             assert!(
@@ -505,6 +642,41 @@ mod tests {
             assert!(statement.starts_with("SELECT "), "{statement}");
             assert!(!statement.contains(';'), "{statement}");
         }
+    }
+
+    /// The one read that may touch identity columns touches these two and no other, and the
+    /// person's name is only ever compared, never selected.
+    #[test]
+    fn person_sessions_name_two_identity_columns_and_select_no_name() {
+        fn forbidden(statement: &str) -> Vec<&str> {
+            statement
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .filter(|word| is_forbidden(word))
+                .collect()
+        }
+        let traces = person_traces_sql("dekopon", "alice");
+        assert_eq!(forbidden(&traces), ["principal"]);
+        let (selected, _) = traces.split_once(" FROM ").expect("a FROM");
+        assert_eq!(forbidden(selected), [""; 0]);
+        assert!(traces.contains("principal = 'alice'"), "{traces}");
+
+        let ids: Vec<String> = (0..200).map(|index| format!("{index:032x}")).collect();
+        let sessions = finished_sessions_sql("dekopon", &ids);
+        assert_eq!(forbidden(&sessions), ["conversation"]);
+        assert!(sessions.len() < 16 * 1024, "{}", sessions.len());
+    }
+
+    /// Pinned, because a check that remembers a key across releases compares it to this one.
+    #[test]
+    fn a_conversation_key_is_stable_and_absent_when_none_was_recorded() {
+        use serde_json::json;
+        assert_eq!(
+            conversation_key(&json!("abc")).as_deref(),
+            Some("ba7816bf8f01cfea")
+        );
+        assert_eq!(conversation_key(&json!(42)), conversation_key(&json!("42")));
+        assert_eq!(conversation_key(&json!("")), None);
+        assert_eq!(conversation_key(&json!(null)), None);
     }
 
     /// The agent id reaches the statement as a quoted literal and nothing else.
