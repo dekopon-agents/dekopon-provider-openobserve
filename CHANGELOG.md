@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0] - 2026-12-15
+
+### Added
+
+- `agent sessions` lists one person's recently finished sessions.
+- `agent answers` reads back one conversation's answers and tool calls.
+
 ## [0.7.0] - 2026-12-08
 
 ### Changed
