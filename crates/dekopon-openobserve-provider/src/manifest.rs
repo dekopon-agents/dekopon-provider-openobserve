@@ -1,8 +1,10 @@
-//! Closed input schemas derived by the SDK from these five typed capability inputs.
+//! Closed input schemas derived by the SDK from these six typed capability inputs.
 use dekopon_otel_query_core::fit::{
     DEFAULT_MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES_CEILING, MIN_OUTPUT_BYTES,
 };
-use dekopon_otel_query_core::query::{DEFAULT_GROUPS, DEFAULT_LIMIT, MAX_GROUPS, MAX_LIMIT};
+use dekopon_otel_query_core::query::{
+    DEFAULT_GROUPS, DEFAULT_LIMIT, MAX_CONVERSATION_ID, MAX_GROUPS, MAX_LIMIT,
+};
 use dekopon_otel_query_core::window::MAX_WINDOW_SECONDS;
 use serde_json::{Value, json};
 
@@ -66,6 +68,23 @@ pub(crate) fn person_sessions_schema() -> Value {
         "description": "The person's broker principal. Cedar cannot compare it against the caller; a grant can name any person."
     }));
     schema(properties, &["person", "sinceSeconds"])
+}
+/// One conversation's answers schema.
+pub(crate) fn conversation_answers_schema() -> Value {
+    // Printable ASCII without space, quotes or backslash.
+    let id = r"[!#-&(-\[\]-~]";
+    let mut properties = scope_properties(true);
+    properties.insert("conversation".into(), json!({
+        "type": "string", "minLength": 1, "maxLength": MAX_CONVERSATION_ID,
+        "pattern": format!("^{id}+$"),
+        "description": "The conversation's recorded id; on a threaded transport, the channel's. A grant can name any conversation."
+    }));
+    properties.insert("thread".into(), json!({
+        "type": "string", "maxLength": MAX_CONVERSATION_ID, "default": "",
+        "pattern": format!("^{id}*$"),
+        "description": "The thread within it. A channel id alone does not return its threads: without this, only messages outside every thread are read."
+    }));
+    schema(properties, &["conversation", "sinceSeconds"])
 }
 /// Broker row and aggregate input schemas.
 pub(crate) fn broker_schema(views: &[&str], grouped: bool) -> Value {

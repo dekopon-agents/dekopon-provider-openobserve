@@ -20,10 +20,12 @@ use dekopon_otel_query_core::backend::Backend;
 use dekopon_otel_query_core::fit::fit_rows;
 use dekopon_otel_query_core::output::{AgentStats, Latency, Tokens, agent_stats, broker_providers};
 use dekopon_otel_query_core::query::{
-    BrokerView, MAX_PERSON_TRACES, MAX_SESSIONS, Query, QueryError, Signal, quote_literal,
+    BrokerView, MAX_CONVERSATION_MESSAGES, MAX_CONVERSATION_TURNS, MAX_PERSON_TRACES, MAX_SESSIONS,
+    Query, QueryError, Signal, quote_literal,
 };
 use dekopon_otel_query_core::window::Window;
 use dekopon_provider_sdk::provider::{Request, Response};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -33,6 +35,13 @@ use crate::wire;
 const SESSION_SPAN: &str = "gateway.session";
 /// The span a model turn's usage is on.
 const TURN_SPAN: &str = "prompt.model_turn";
+/// The span event a turn's answer and tool calls are in.
+const ANSWER_EVENT: &str = "agent.model.answer";
+/// How that event begins inside the `events` string.
+///
+/// No prompt can imitate it: inside a JSON string every quote is escaped, so these bytes are only
+/// ever the start of the event itself.
+const ANSWER_EVENT_START: &str = r#"{"name":"agent.model.answer""#;
 /// Broker provider loads precede the `broker_started` record in the same startup.
 const PROVIDER_LOAD_LEAD_SECONDS: u64 = 300;
 const MAX_PROVIDER_WINDOW_SECONDS: u64 = 86_400;
@@ -147,6 +156,35 @@ impl Backend for OpenObserve {
                         &finished_sessions_sql(&scope.stream, &traces),
                         self.session_window(query),
                         MAX_PERSON_TRACES + 1,
+                    )
+                    .map(Some)
+                }
+                _ => Ok(None),
+            },
+            Query::ConversationAnswers(answers) => match prior.len() {
+                0 => wire::search(
+                    scope,
+                    Signal::Traces,
+                    &conversation_sessions_sql(
+                        &scope.stream,
+                        &answers.conversation,
+                        &answers.thread,
+                    ),
+                    self.session_window(query),
+                    MAX_CONVERSATION_MESSAGES + 1,
+                )
+                .map(Some),
+                1 => {
+                    let (messages, _) = conversation_messages(&prior[0], window.start_us())?;
+                    if messages.is_empty() {
+                        return Ok(None);
+                    }
+                    wire::search(
+                        scope,
+                        Signal::Traces,
+                        &answers_sql(&scope.stream, &messages),
+                        self.session_window(query),
+                        MAX_CONVERSATION_TURNS + 1,
                     )
                     .map(Some)
                 }
@@ -283,6 +321,21 @@ impl Backend for OpenObserve {
                 let total = if more { None } else { Some(rows.len() as u64) };
                 Ok(fit_rows(rows, total, scope.max_output_bytes))
             }
+            Query::ConversationAnswers(_) => {
+                // A conversation with no messages costs one request and has no answers.
+                let (rows, more) = match responses {
+                    [sessions, turns] => {
+                        let (messages, more) =
+                            conversation_messages(sessions, self.window(query).start_us())?;
+                        let (turns, _) = wire::hits(turns)?;
+                        let (rows, cut) = conversation_answers(messages, &turns)?;
+                        (rows, more || cut)
+                    }
+                    _ => (Vec::new(), false),
+                };
+                let total = if more { None } else { Some(rows.len() as u64) };
+                Ok(fit_rows(rows, total, scope.max_output_bytes))
+            }
             Query::Broker(broker) => match broker.view {
                 BrokerView::Providers => {
                     let booted_at = boot_timestamp(
@@ -363,12 +416,59 @@ fn person_traces_sql(stream: &str, person: &str) -> String {
 fn finished_sessions_sql(stream: &str, traces: &[String]) -> String {
     let ids: Vec<String> = traces.iter().map(|id| quote_literal(id)).collect();
     format!(
-        "SELECT trace_id, agent, conversation, end_time FROM \"{stream}\" \
+        "SELECT trace_id, agent, conversation_id, conversation_thread, end_time FROM \"{stream}\" \
          WHERE operation_name = {} AND trace_id IN ({}) \
          ORDER BY end_time DESC, trace_id ASC LIMIT {}",
         quote_literal(SESSION_SPAN),
         ids.join(", "),
         MAX_PERSON_TRACES + 1
+    )
+}
+
+/// The session spans of one conversation: the named id together with the named thread.
+///
+/// The thread is always compared. dekopon records an empty one for a message outside any thread, so
+/// a channel named alone matches those messages and none of its threads.
+fn conversation_sessions_sql(stream: &str, conversation: &str, thread: &str) -> String {
+    format!(
+        "SELECT trace_id, agent, start_time, end_time FROM \"{stream}\" \
+         WHERE operation_name = {} AND conversation_id = {} AND conversation_thread = {} \
+         ORDER BY end_time DESC, trace_id ASC LIMIT {}",
+        quote_literal(SESSION_SPAN),
+        quote_literal(conversation),
+        quote_literal(thread),
+        MAX_CONVERSATION_MESSAGES + 1
+    )
+}
+
+/// The answer's part of `events`, cut in the store so that a prompt never leaves it.
+///
+/// The answer event comes after the prompt events, which can be hundreds of kilobytes. A turn that
+/// recorded no answer gives null: without the `CASE`, `substr` from 0 would give the whole string.
+fn answer_cut() -> String {
+    let start = quote_literal(ANSWER_EVENT_START);
+    format!(
+        "CASE WHEN strpos(events, {start}) > 0 THEN substr(events, strpos(events, {start})) END"
+    )
+}
+
+/// Every model turn of those messages, newest first, so that the limit drops the oldest.
+///
+/// A turn without an answer is a row too: the last turn of a message may be one, and the answer of
+/// an earlier turn is not that message's final answer.
+fn answers_sql(stream: &str, messages: &[Message]) -> String {
+    let ids: Vec<String> = messages
+        .iter()
+        .map(|message| quote_literal(&message.trace_id))
+        .collect();
+    format!(
+        "SELECT trace_id, start_time, {} AS answered FROM \"{stream}\" \
+         WHERE operation_name = {} AND trace_id IN ({}) \
+         ORDER BY start_time DESC LIMIT {}",
+        answer_cut(),
+        quote_literal(TURN_SPAN),
+        ids.join(", "),
+        MAX_CONVERSATION_TURNS + 1
     )
 }
 
@@ -443,11 +543,12 @@ fn denials_sql(stream: &str, limit: u32) -> String {
     )
 }
 
-/// The sessions that ended at or after `since_us`, newest first, ties in trace order.
+/// The session spans that ended at or after `since_us`, newest first, ties in trace order, each
+/// with its end and its trace.
 ///
 /// A span's `end_time` is nanoseconds; the output is microseconds, the unit of every other
 /// timestamp this provider emits.
-fn finished_sessions(spans: &[Value], since_us: u64) -> Vec<Value> {
+fn ended_since(spans: &[Value], since_us: u64) -> Vec<(u64, &str, &Value)> {
     let mut sessions: Vec<(u64, &str, &Value)> = spans
         .iter()
         .filter_map(|span| {
@@ -458,29 +559,162 @@ fn finished_sessions(spans: &[Value], since_us: u64) -> Vec<Value> {
         .collect();
     sessions.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(right.1)));
     sessions
+}
+
+fn finished_sessions(spans: &[Value], since_us: u64) -> Vec<Value> {
+    ended_since(spans, since_us)
         .into_iter()
         .map(|(ended_at, trace_id, span)| {
             json!({
                 "traceId": trace_id,
                 "agent": span.get("agent"),
                 "endedAtUs": ended_at,
-                "conversation": span.get("conversation").and_then(conversation_key),
+                "conversation": conversation_key(span),
             })
         })
         .collect()
 }
 
+/// One message handled in the named conversation.
+struct Message {
+    trace_id: String,
+    agent: Option<String>,
+    /// Nanoseconds, the unit the turns' `start_time` is in.
+    started_ns: u64,
+    ended_us: u64,
+}
+
+/// The messages finished since `since_us`, newest first, and whether the store held more.
+fn conversation_messages(
+    response: &Response,
+    since_us: u64,
+) -> Result<(Vec<Message>, bool), QueryError> {
+    let (spans, _) = wire::hits(response)?;
+    let mut messages: Vec<Message> = ended_since(&spans, since_us)
+        .into_iter()
+        .filter(|(_, trace_id, _)| is_trace_id(trace_id))
+        .map(|(ended_us, trace_id, span)| Message {
+            trace_id: trace_id.to_owned(),
+            agent: span.get("agent").and_then(Value::as_str).map(str::to_owned),
+            started_ns: number(span, "start_time"),
+            ended_us,
+        })
+        .collect();
+    let most = MAX_CONVERSATION_MESSAGES as usize;
+    let more = messages.len() > most;
+    messages.truncate(most);
+    Ok((messages, more))
+}
+
+/// One row per message, and whether a message was left out because its turns were not all read.
+///
+/// Turns are ordered by when they started. The store keeps `model_turn` as text, in which turn 10
+/// comes before turn 2.
+fn conversation_answers(
+    mut messages: Vec<Message>,
+    turns: &[Value],
+) -> Result<(Vec<Value>, bool), QueryError> {
+    let mut turns: Vec<(u64, &Value)> = turns
+        .iter()
+        .map(|turn| (number(turn, "start_time"), turn))
+        .collect();
+    turns.sort_by_key(|(started_ns, _)| std::cmp::Reverse(*started_ns));
+    // The turns that were not read started no later than this one, so only a message that started
+    // after it has all of its own.
+    let most = MAX_CONVERSATION_TURNS as usize;
+    let unread = turns.get(most).map(|(started_ns, _)| *started_ns);
+    if let Some(unread) = unread {
+        messages.retain(|message| message.started_ns > unread);
+    }
+    let mut rows = Vec::with_capacity(messages.len());
+    for message in messages {
+        let mut answer = None;
+        let mut calls = Vec::new();
+        for (_, turn) in turns.iter().rev().filter(|(_, turn)| {
+            turn.get("trace_id").and_then(Value::as_str) == Some(message.trace_id.as_str())
+        }) {
+            let (said, called) = recorded_answer(turn).map_err(|error| {
+                QueryError::upstream(format!(
+                    "an answer recorded in trace {} could not be read: {error}",
+                    message.trace_id
+                ))
+            })?;
+            answer = said;
+            calls.extend(called);
+        }
+        rows.push(json!({
+            "traceId": message.trace_id,
+            "agent": message.agent,
+            "endedAtUs": message.ended_us,
+            "answer": answer,
+            "toolCalls": calls,
+        }));
+    }
+    Ok((rows, unread.is_some()))
+}
+
+/// One tool call as the answer event records it. Its `id` and `type` are not read.
+#[derive(Deserialize)]
+struct RecordedCall {
+    function: RecordedFunction,
+}
+
+#[derive(Deserialize)]
+struct RecordedFunction {
+    name: String,
+    /// What the model wrote, usually a JSON object as a string. Passed through as recorded.
+    arguments: Value,
+}
+
+/// What one turn answered and the tools it called, from the cut [`answer_cut`] asked for.
+fn recorded_answer(turn: &Value) -> Result<(Option<String>, Vec<Value>), serde_json::Error> {
+    let Some(cut) = turn.get("answered").and_then(Value::as_str) else {
+        return Ok((None, Vec::new()));
+    };
+    // The cut runs from the answer event to the end of the array it was in.
+    let events: Vec<Value> = serde_json::from_str(&format!("[{cut}"))?;
+    let mut answer = None;
+    let mut calls = Vec::new();
+    for event in events
+        .iter()
+        .filter(|event| event.get("name").and_then(Value::as_str) == Some(ANSWER_EVENT))
+    {
+        answer = event
+            .get("answer")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let Some(recorded) = event
+            .get("tool_calls")
+            .and_then(Value::as_str)
+            .filter(|recorded| !recorded.is_empty())
+        {
+            for call in serde_json::from_str::<Vec<RecordedCall>>(recorded)? {
+                calls.push(json!({
+                    "name": call.function.name,
+                    "arguments": call.function.arguments,
+                }));
+            }
+        }
+    }
+    Ok((answer, calls))
+}
+
 /// A stable opaque key for one conversation, or `None` when the span recorded none.
 ///
-/// The recorded id is never shown: on some transports it is a phone number.
-fn conversation_key(conversation: &Value) -> Option<String> {
-    let id = match conversation {
+/// The thread is part of it: many people's threads share one channel id. Neither is ever shown: on
+/// some transports the id is a phone number.
+fn conversation_key(span: &Value) -> Option<String> {
+    let id = match span.get("conversation_id")? {
         Value::Null => return None,
         Value::String(id) if id.is_empty() => return None,
         Value::String(id) => id.clone(),
         other => other.to_string(),
     };
-    let digest = Sha256::digest(id.as_bytes());
+    let thread = span
+        .get("conversation_thread")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let digest = Sha256::digest(format!("{id}\0{thread}").as_bytes());
     Some(
         digest
             .iter()
@@ -496,11 +730,15 @@ fn trace_ids(response: &Response, limit: u32) -> Result<Vec<String>, QueryError>
     Ok(rows
         .iter()
         .filter_map(|row| row.get("trace_id").and_then(Value::as_str))
-        .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .filter(|id| is_trace_id(id))
         .filter(|id| unique.insert((*id).to_owned()))
         .take(limit as usize)
         .map(str::to_owned)
         .collect())
+}
+
+fn is_trace_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn boot_timestamps(response: &Response) -> Result<Vec<u64>, QueryError> {
@@ -559,7 +797,7 @@ fn number(row: &Value, key: &str) -> u64 {
 }
 
 /// Every column the planned statements name, for the projection test. The two for `agent sessions`
-/// have a test of their own.
+/// and the two for `agent answers` have tests of their own.
 #[cfg(test)]
 pub(crate) fn planned_columns() -> Vec<&'static str> {
     vec![
@@ -601,9 +839,9 @@ mod tests {
     use dekopon_otel_query_core::projection::{first_forbidden, is_forbidden};
 
     use super::{
-        boot_sql, conversation_key, decisions_sql, denials_sql, finished_sessions_sql,
-        loaded_providers_sql, person_traces_sql, planned_columns, sessions_sql, trace_sql,
-        turns_sql, usage_sql,
+        Message, answer_cut, answers_sql, boot_sql, conversation_key, conversation_sessions_sql,
+        decisions_sql, denials_sql, finished_sessions_sql, loaded_providers_sql, person_traces_sql,
+        planned_columns, sessions_sql, trace_sql, turns_sql, usage_sql,
     };
 
     /// The whole exclusion list, against every column any statement in this file names.
@@ -630,6 +868,7 @@ mod tests {
             denials_sql("dekopon", 50),
             person_traces_sql("dekopon", "alice"),
             finished_sessions_sql("dekopon", &["0af7651916cd43dd8448eb211c80319c".to_owned()]),
+            conversation_sessions_sql("dekopon", "c0example", "1700000000.000100"),
         ];
         for statement in &statements {
             assert!(
@@ -644,16 +883,54 @@ mod tests {
         }
     }
 
-    /// The one read that may touch identity columns touches these two and no other, and the
-    /// person's name is only ever compared, never selected.
+    fn forbidden(statement: &str) -> Vec<&str> {
+        statement
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|word| is_forbidden(word))
+            .collect()
+    }
+
+    /// `agent answers` reads `events` through the cut and in no other way, and compares the
+    /// conversation without selecting it.
     #[test]
-    fn person_sessions_name_two_identity_columns_and_select_no_name() {
-        fn forbidden(statement: &str) -> Vec<&str> {
-            statement
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .filter(|word| is_forbidden(word))
-                .collect()
-        }
+    fn conversation_answers_read_events_only_through_the_cut() {
+        let sessions = conversation_sessions_sql("dekopon", "c0example", "");
+        let (selected, compared) = sessions.split_once(" FROM ").expect("a FROM");
+        assert_eq!(forbidden(selected), [""; 0]);
+        assert_eq!(
+            forbidden(compared),
+            ["conversation_id", "conversation_thread"]
+        );
+        assert!(
+            compared.contains("conversation_id = 'c0example' AND conversation_thread = ''"),
+            "{sessions}"
+        );
+
+        let messages: Vec<Message> = (0..200)
+            .map(|index| Message {
+                trace_id: format!("{index:032x}"),
+                agent: None,
+                started_ns: 0,
+                ended_us: 0,
+            })
+            .collect();
+        let turns = answers_sql("dekopon", &messages);
+        assert!(turns.len() < 16 * 1024, "{}", turns.len());
+        let rest = turns.replace(&answer_cut(), "");
+        assert_ne!(rest, turns);
+        assert!(!rest.contains("events"), "{rest}");
+        let (selected, _) = rest.split_once(" FROM ").expect("a FROM");
+        assert_eq!(forbidden(selected), [""; 0]);
+        assert_eq!(
+            answer_cut(),
+            r#"CASE WHEN strpos(events, '{"name":"agent.model.answer"') > 0 THEN substr(events, strpos(events, '{"name":"agent.model.answer"')) END"#
+        );
+    }
+
+    /// The one read that may name a person compares the name and never selects it. The conversation
+    /// columns are selected to derive the key.
+    #[test]
+    fn person_sessions_select_only_the_conversation_columns() {
         let traces = person_traces_sql("dekopon", "alice");
         assert_eq!(forbidden(&traces), ["principal"]);
         let (selected, _) = traces.split_once(" FROM ").expect("a FROM");
@@ -662,21 +939,37 @@ mod tests {
 
         let ids: Vec<String> = (0..200).map(|index| format!("{index:032x}")).collect();
         let sessions = finished_sessions_sql("dekopon", &ids);
-        assert_eq!(forbidden(&sessions), ["conversation"]);
+        assert_eq!(
+            forbidden(&sessions),
+            ["conversation_id", "conversation_thread"]
+        );
         assert!(sessions.len() < 16 * 1024, "{}", sessions.len());
     }
 
     /// Pinned, because a check that remembers a key across releases compares it to this one.
     #[test]
     fn a_conversation_key_is_stable_and_absent_when_none_was_recorded() {
-        use serde_json::json;
+        use serde_json::{Value, json};
+        let key = |id: Value, thread: Value| {
+            conversation_key(&json!({"conversation_id":id,"conversation_thread":thread}))
+        };
+        let none = json!("");
         assert_eq!(
-            conversation_key(&json!("abc")).as_deref(),
-            Some("ba7816bf8f01cfea")
+            key(json!("abc"), none.clone()).as_deref(),
+            Some("dc1114cd074914bd")
         );
-        assert_eq!(conversation_key(&json!(42)), conversation_key(&json!("42")));
-        assert_eq!(conversation_key(&json!("")), None);
-        assert_eq!(conversation_key(&json!(null)), None);
+        assert_eq!(
+            key(json!("abc"), json!("1.2")).as_deref(),
+            Some("6465c18e6a1e3421")
+        );
+        assert_eq!(
+            key(json!("abc"), json!(null)),
+            key(json!("abc"), none.clone())
+        );
+        assert_eq!(key(json!(42), none.clone()), key(json!("42"), none.clone()));
+        assert_eq!(key(none.clone(), none.clone()), None);
+        assert_eq!(key(json!(null), none), None);
+        assert_eq!(conversation_key(&json!({})), None);
     }
 
     /// The agent id reaches the statement as a quoted literal and nothing else.

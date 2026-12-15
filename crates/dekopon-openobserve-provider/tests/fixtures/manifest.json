@@ -137,6 +137,58 @@
       }
     },
     {
+      "id": "openobserve.conversation-answers",
+      "description": "Final answers and tool calls of one named conversation within 24 hours, without prompts or tool output",
+      "effect": "read-only",
+      "risk": "Medium",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "conversation": {
+            "description": "The conversation's recorded id; on a threaded transport, the channel's. A grant can name any conversation.",
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[!#-&(-\\[\\]-~]+$",
+            "type": "string"
+          },
+          "format": {
+            "default": "json",
+            "description": "One JSON object or a fixed-width table; both carry truncation information.",
+            "enum": [
+              "json",
+              "table"
+            ],
+            "type": "string"
+          },
+          "maxOutputBytes": {
+            "default": 65536,
+            "description": "Fit the result under this many bytes; the grant's ceiling is authoritative.",
+            "maximum": 1048576,
+            "minimum": 1024,
+            "type": "integer"
+          },
+          "sinceSeconds": {
+            "description": "How far back to look, in seconds; at most 24 hours.",
+            "maximum": 86400,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "thread": {
+            "default": "",
+            "description": "The thread within it. A channel id alone does not return its threads: without this, only messages outside every thread are read.",
+            "maxLength": 256,
+            "pattern": "^[!#-&(-\\[\\]-~]*$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "conversation",
+          "sinceSeconds"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "id": "openobserve.broker-providers",
       "description": "Broker boot and loaded providers within 24 hours",
       "effect": "read-only",
