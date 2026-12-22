@@ -21,7 +21,7 @@ dekopon-brokerd --config broker.yaml
 Then, from a shell session the broker grants:
 
 ```sh
-agent stats --agent reviewer --format table
+openobserve stats --agent reviewer --format table
 broker usage --by capability
 openobserve trace --since 1h 0af7651916cd43dd8448eb211c80319c
 ```
@@ -36,7 +36,7 @@ pipes into the shell's `jq` with no wrapper because that builtin takes the piped
 
 ## What each file is load-bearing for
 
-**`broker.yaml`** — `maxRequests` per capability, because the plan differs per word. `agent stats`
+**`broker.yaml`** — `maxRequests` per capability, because the plan differs per word. `openobserve stats`
 is three `_search` calls: the agent's sessions, the model turns beneath them joined by `trace_id`,
 then its broker decisions. The first two are `type=traces` and the third is `type=logs`, so they
 cannot collapse into one statement. `broker providers` is two: the last `broker_started` in the

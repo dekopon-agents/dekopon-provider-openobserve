@@ -45,7 +45,7 @@ constraintSets:
   # start. Every id here is `read-only`.
   #
   # `maxRequests` is the number of `_search` calls the word makes, and it differs per word because
-  # the plan does. `agent stats` is the widest at three — the agent's sessions, the model turns
+  # the plan does. `openobserve stats` is the widest at three — the agent's sessions, the model turns
   # beneath them joined by `trace_id`, then its broker decisions — and two of those are a different
   # signal, so they cannot be one statement. A component that tried a fourth call is denied
   # mid-invocation.

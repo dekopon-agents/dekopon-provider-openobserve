@@ -7,13 +7,13 @@
 //!    provider, so a `tracing` event inside a span becomes an OTLP *span event*, and OpenObserve
 //!    serializes a span's events into one `events` **string** column
 //!    (`Span::events: String`). The identical usage numbers are real span attributes on the
-//!    enclosing `prompt.model_turn` span, which fold to ordinary columns, so that is what `agent
-//!    stats` reads. `dekopon-brokerd` does wire the logger provider since #217, so
+//!    enclosing `prompt.model_turn` span, which fold to ordinary columns, so that is what
+//!    `openobserve stats` reads. `dekopon-brokerd` does wire the logger provider since #217, so
 //!    `broker.decision` / `broker.execution` really are rows in the logs stream and the `broker`
 //!    words read them directly.
 //! 2. **The agent id and the token counts are on different spans.** `agent` is on
 //!    `gateway.session`; the usage attributes are on the `prompt.model_turn` spans beneath it. They
-//!    are joined by `trace_id`, which is why `agent stats` plans a second statement from the first
+//!    are joined by `trace_id`, which is why `openobserve stats` plans a second statement from the first
 //!    answer rather than emitting both at once.
 
 use dekopon_otel_query_core::backend::Backend;
@@ -796,8 +796,8 @@ fn number(row: &Value, key: &str) -> u64 {
     }
 }
 
-/// Every column the planned statements name, for the projection test. The two for `agent sessions`
-/// and the two for `agent answers` have tests of their own.
+/// Every column the planned statements name, for the projection test. The two for `openobserve sessions`
+/// and the two for `openobserve answers` have tests of their own.
 #[cfg(test)]
 pub(crate) fn planned_columns() -> Vec<&'static str> {
     vec![
@@ -890,7 +890,7 @@ mod tests {
             .collect()
     }
 
-    /// `agent answers` reads `events` through the cut and in no other way, and compares the
+    /// `openobserve answers` reads `events` through the cut and in no other way, and compares the
     /// conversation without selecting it.
     #[test]
     fn conversation_answers_read_events_only_through_the_cut() {

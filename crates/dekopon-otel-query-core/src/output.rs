@@ -49,7 +49,7 @@ pub struct Tokens {
     pub total: u64,
 }
 
-/// Everything `agent stats` folded, before it is fitted and serialized.
+/// Everything `openobserve stats` folded, before it is fitted and serialized.
 #[derive(Clone, Debug, Default)]
 pub struct AgentStats {
     /// Model turns seen in the window.
@@ -72,7 +72,7 @@ pub struct AgentStats {
     pub truncated: bool,
 }
 
-/// Serializes `agent stats` into #250's shape and fits it under `max_output_bytes`.
+/// Serializes `openobserve stats` into #250's shape and fits it under `max_output_bytes`.
 #[must_use]
 pub fn agent_stats(
     agent: &str,

@@ -9,7 +9,7 @@ Built from [dekopon#250](https://github.com/dekopon-agents/dekopon/issues/250), 
 (an agent's own stats) and #249 (the broker meta provider, which does not exist). The design was
 taken as given; three things in it turned out not to survive contact with the tree.
 
-**`accounting.model.turn` is unreachable as a column.** #250 plans `agent stats` against that
+**`accounting.model.turn` is unreachable as a column.** #250 plans agent statistics against that
 record. `dekopon-gatewayd` builds only `telemetry.settings.tracer_provider()` — `optional_logger_provider`
 is wired in `dekopon-brokerd` since #217 and nowhere else — so the record is a `tracing` event
 inside a span, `tracing_opentelemetry` turns it into a span event, and OpenObserve serializes a
@@ -19,7 +19,7 @@ span's events into one `events` **string** column (`Span { …, events: String }
 
 The fix cost nothing: `record_usage` writes the identical five token counts onto the enclosing
 `prompt.model_turn` **span**, which folds to ordinary columns, and OpenObserve's own `duration`
-column is the turn's latency. So `agent stats` reads the span. What was lost is the turn's
+column is the turn's latency. So `openobserve stats` reads the span. What was lost is the turn's
 `outcome`, which exists only on the event — `span_status` is `Unset` for a successful turn and for
 most failures — so `succeeded`/`failed` are not measured and the README says so rather than
 emitting a number that looks real.

@@ -165,7 +165,7 @@ schema!(
 
 impl Provider for OpenObserveProvider {
     const ID: &'static str = "openobserve";
-    const COMMAND_WORDS: &'static [&'static str] = &["openobserve", "agent", "broker"];
+    const COMMAND_WORDS: &'static [&'static str] = &["openobserve", "broker"];
     const DESCRIPTION: &'static str =
         "Reads configured OpenObserve telemetry with bounded generated queries";
     type Args = Commands;
@@ -210,7 +210,7 @@ impl ProviderError {
     fn for_capability(mut self, name: &str) -> Self {
         if name == "agent-stats" {
             self.message = format!(
-                "openobserve.agent-stats (agent stats / openobserve stats): {}",
+                "openobserve.agent-stats (openobserve stats): {}",
                 self.message
             );
         }
@@ -514,30 +514,57 @@ mod tests {
         });
         (result, bodies)
     }
-    #[test]
-    fn help_uses_the_command_word_the_broker_routed() {
+
+    fn help_text(argv: &[&str]) -> String {
         use dekopon_provider_sdk::{CommandRunOutcome, provider};
+        let args = argv.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let CommandRunOutcome::Rendered {
+            stdout,
+            stderr,
+            status,
+        } = provider::command::<OpenObserveProvider>(&args, false)
+        else {
+            panic!("help must render for {argv:?}");
+        };
+        assert_eq!(status, 0, "{stderr}");
+        assert!(stderr.is_empty());
+        stdout
+    }
+
+    #[test]
+    fn overview_describes_seven_reads_before_the_help_cutoff() {
+        let text = help_text(&["--help"]);
+        assert!(text.len() < 2048, "{} bytes", text.len());
+        for (command, detail) in [
+            ("openobserve stats", "sessions, turns and decisions"),
+            ("openobserve sessions", "finished sessions"),
+            ("openobserve answers", "answers and tool calls"),
+            ("openobserve trace", "spans"),
+            ("broker providers", "loaded"),
+            ("broker usage", "calls"),
+            ("broker denials", "reason"),
+        ] {
+            assert!(
+                text.lines()
+                    .any(|line| line.trim_start().starts_with(command) && line.contains(detail)),
+                "{command}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn action_help_uses_the_documented_command_words() {
         for (action, expected) in [
             ("trace", "Usage: openobserve trace"),
-            ("stats", "Usage: agent stats"),
-            ("sessions", "Usage: agent sessions"),
-            ("answers", "Usage: agent answers"),
+            ("stats", "Usage: openobserve stats"),
+            ("sessions", "Usage: openobserve sessions"),
+            ("answers", "Usage: openobserve answers"),
             ("providers", "Usage: broker providers"),
             ("usage", "Usage: broker usage"),
             ("denials", "Usage: broker denials"),
         ] {
             for help in ["-h", "--help"] {
-                let argv = vec![action.to_owned(), help.to_owned()];
-                let CommandRunOutcome::Rendered {
-                    stdout,
-                    stderr,
-                    status,
-                } = provider::command::<OpenObserveProvider>(&argv, false)
-                else {
-                    panic!("help must render for {action}");
-                };
-                assert_eq!(status, 0);
-                assert!(stderr.is_empty());
+                let stdout = help_text(&[action, help]);
                 assert!(stdout.contains(expected), "{action}: {stdout}");
                 if action == "sessions" && help == "--help" {
                     let text = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -556,15 +583,51 @@ mod tests {
                     }
                 }
                 if action == "stats" {
-                    for spelling in [
-                        "agent stats",
-                        "openobserve stats",
-                        "openobserve.agent-stats",
-                    ] {
-                        assert!(stdout.contains(spelling), "{stdout}");
-                    }
+                    assert!(stdout.contains("openobserve.agent-stats"), "{stdout}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn openobserve_reads_propose_the_existing_capabilities_and_inputs() {
+        use dekopon_provider_sdk::{CommandRunOutcome, provider};
+        for (command, id, expected) in [
+            (
+                "openobserve stats --agent reviewer",
+                "openobserve.agent-stats",
+                json!({"agent":"reviewer","format":"json","maxOutputBytes":65536}),
+            ),
+            (
+                "openobserve sessions --person operator --since 1h",
+                "openobserve.person-sessions",
+                json!({
+                    "person":"operator", "sinceSeconds":3600, "format":"json", "maxOutputBytes":65536
+                }),
+            ),
+            (
+                "openobserve answers --conversation room --thread topic --since 1h",
+                "openobserve.conversation-answers",
+                json!({
+                    "conversation":"room", "thread":"topic", "sinceSeconds":3600,
+                    "format":"json", "maxOutputBytes":65536
+                }),
+            ),
+        ] {
+            let (word, args) = command.split_once(' ').unwrap();
+            assert!(OpenObserveProvider::COMMAND_WORDS.contains(&word));
+            let argv = args
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let CommandRunOutcome::Proposed {
+                capability, input, ..
+            } = provider::command::<OpenObserveProvider>(&argv, false)
+            else {
+                panic!("expected proposal for {command}");
+            };
+            assert_eq!(capability.as_str(), id);
+            assert_eq!(input, expected);
         }
     }
 
@@ -768,7 +831,7 @@ mod tests {
         ended: u64,
     }
 
-    /// A store that holds `sessions` and answers the two statements `agent sessions` writes.
+    /// A store that holds `sessions` and answers the two statements `openobserve sessions` writes.
     ///
     /// It applies the search window the way OpenObserve does, to when a record was made and when a
     /// span started, and answers spans in recorded order.
@@ -1012,7 +1075,7 @@ mod tests {
     }
 
     /// A store that holds one conversation's sessions and turns and answers the two statements
-    /// `agent answers` writes, oldest first, whatever order they ask for.
+    /// `openobserve answers` writes, oldest first, whatever order they ask for.
     ///
     /// It makes the cut only when it is asked for, and otherwise answers the whole `events`.
     struct Conversations {
@@ -1419,7 +1482,7 @@ mod tests {
             assert_eq!(
                 error.message,
                 format!(
-                    "openobserve.agent-stats (agent stats / openobserve stats): the store answered 400 ({hint})"
+                    "openobserve.agent-stats (openobserve stats): the store answered 400 ({hint})"
                 )
             );
             let upstream: Value = serde_json::from_str(body).unwrap();

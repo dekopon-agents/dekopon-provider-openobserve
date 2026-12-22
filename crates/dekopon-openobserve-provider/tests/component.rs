@@ -21,9 +21,9 @@ fn manifest_fixture_matches_the_typed_manifest() {
 }
 
 #[test]
-fn three_words_and_six_closed_reads_of_which_only_answers_is_medium_risk() {
+fn two_words_and_six_closed_reads_of_which_only_answers_is_medium_risk() {
     let manifest = provider::manifest::<OpenObserveProvider>().expect("typed manifest");
-    assert_eq!(manifest.command_words, ["openobserve", "agent", "broker"]);
+    assert_eq!(manifest.command_words, ["openobserve", "broker"]);
     assert_eq!(manifest.capabilities.len(), 6);
     for capability in manifest.capabilities {
         assert_eq!(

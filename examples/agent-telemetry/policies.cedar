@@ -38,7 +38,7 @@ when { context has agent && context.agent == "telemetry-operator" };
 // Self-stats. `context.agent` pins the grant to the reviewer's own surface — and that is as far as
 // scoping goes in 0.1.0. The provider takes `--agent <id>` as a flag, Cedar decides on
 // `context.agent`, and it cannot compare provider input against context: the reviewer holding this
-// grant can type `agent stats --agent librarian` and read the librarian's numbers.
+// grant can type `openobserve stats --agent librarian` and read the librarian's numbers.
 //
 // So this statement is honest only where every agent's numbers are fair game to every other, which
 // is the case in a single-operator deployment and is not the case in a fleet with tenants. Until

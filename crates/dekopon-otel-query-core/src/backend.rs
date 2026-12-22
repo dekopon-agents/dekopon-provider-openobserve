@@ -19,7 +19,7 @@ use crate::query::{Query, QueryError};
 
 /// The most host calls any one word may make.
 ///
-/// `agent stats` is the widest at three — sessions, then turns, then decisions — and the ceiling
+/// `openobserve stats` is the widest at three — sessions, then turns, then decisions — and the ceiling
 /// exists so a backend bug cannot turn one invocation into an unbounded call loop. The broker's
 /// `maxRequests` is the real bound; this is the guest refusing to try.
 pub const MAX_STEPS: usize = 4;
