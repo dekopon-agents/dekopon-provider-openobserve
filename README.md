@@ -42,13 +42,11 @@ host messages; upstream error bodies are not shown to the model.
 | Capability | Command | Maximum `_search` calls |
 |---|---|---:|
 | `openobserve.trace` | `openobserve trace --since 1h <TRACE-ID>` | 1 |
-| `openobserve.agent-stats` | `agent stats --agent <ID>` | 3 |
-| `openobserve.person-sessions` | `agent sessions --person <PRINCIPAL> --since 1h` | 2 |
-| `openobserve.conversation-answers` | `agent answers --conversation <ID> --thread <THREAD> --since 1h` | 2 |
+| `openobserve.agent-stats` | `openobserve stats --agent <ID>` | 3 |
+| `openobserve.person-sessions` | `openobserve sessions --person <PRINCIPAL> --since 1h` | 2 |
+| `openobserve.conversation-answers` | `openobserve answers --conversation <ID> --thread <THREAD> --since 1h` | 2 |
 | `openobserve.broker-providers` | `broker providers --since 1d` | 2 |
 | `openobserve.broker-usage` | `broker usage --by capability`, `broker denials` | 1 |
-
-`openobserve stats --agent <ID>` runs the same `openobserve.agent-stats` capability as `agent stats`.
 
 All six return explicitly projected fields, not policy IDs, credential names or paths. Only
 `openobserve.conversation-answers` returns conversation text or reads span events, and it is the one
@@ -57,7 +55,7 @@ Medium-risk capability; the rest are Low. **There is no `openobserve.search`, `o
 these. A future raw-SQL tool would require an explicit, wider authorization decision; attaching a
 stream name to arbitrary SQL would not enforce a stream boundary.
 
-`agent sessions` lists one person's finished sessions, newest first, as `traceId`, `agent`,
+`openobserve sessions` lists one person's finished sessions, newest first, as `traceId`, `agent`,
 `endedAtUs` and `conversation`. It has its own capability because it is the one read that finds
 sessions by who was talking: the caller names a person by their broker principal, Cedar cannot
 compare that name against the caller, and so a grant can name any person. The answer repeats no name,
@@ -67,7 +65,7 @@ is not listed, and neither is one that started more than six hours before the `-
 opened. Reading again gives the same output until a session finishes or leaves the window. At most
 200 of the person's traces are read; past that `truncated` is true.
 
-`agent answers` reads back what an agent answered in one conversation: for each message handled,
+`openobserve answers` reads back what an agent answered in one conversation: for each message handled,
 newest first, `traceId`, `agent`, `endedAtUs`, the final `answer`, and `toolCalls` in order, each
 with its `name` and its `arguments` as the model wrote them. Prompts and tool output are never
 returned; the query asks the store for the answer's part of a turn only. `answer` is null when the
@@ -77,7 +75,7 @@ name, because Cedar cannot compare the name against the caller.
 Name the conversation by its recorded id. **A channel id alone does not return its threads**: many
 people's threads share it, so name the thread too with `--thread`. Without it only messages outside
 every thread are read. Ids are compared in lowercase, which is how they are recorded. As with
-`agent sessions`, a message that started more than six hours before the window opened is not listed.
+`openobserve sessions`, a message that started more than six hours before the window opened is not listed.
 One read takes the newest 200 messages and their newest 1,000 model turns; past either, `truncated`
 is true, and a message whose turns were not all read is left out. `--format table` cuts every cell to
 48 characters, so use JSON to read an answer whole.
@@ -90,7 +88,7 @@ have `--limit` (1–50, default 20). Per-actor usage grouping is removed; denial
 by actor. JSON is the default and
 contains `rows`, `returned`, `total`, `truncated` and `omittedRows`. When the store holds more
 rows than `--limit` (trace, usage, denials), `truncated` is true and `total` and `omittedRows`
-are null, because OpenObserve does not count past the limit. `agent stats` returns a statistics
+are null, because OpenObserve does not count past the limit. `openobserve stats` returns a statistics
 object whose `turns.succeeded` and `turns.failed` are null: the turn outcome is never read. Command proposals carry only relative seconds. The broker's clock is read once
 at invocation to form an absolute OpenObserve microsecond window. Results are fitted under the
 provider output ceiling, while the broker's `maxOutputBytes` is the authoritative cap.

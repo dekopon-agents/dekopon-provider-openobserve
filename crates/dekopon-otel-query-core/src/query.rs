@@ -24,23 +24,23 @@ pub const DEFAULT_LIMIT: u32 = 100;
 pub const DEFAULT_ORG: &str = "default";
 /// The stream both dekopon daemons route their traces and logs into.
 pub const DEFAULT_STREAM: &str = "dekopon";
-/// How many sessions one `agent stats` folds over.
+/// How many sessions one `openobserve stats` folds over.
 ///
 /// The second query scopes by `trace_id IN (…)`; at most 50 unique validated ids are accepted
 /// even if a hostile upstream returns more hits than requested. More
 /// sessions than this in the window sets `truncated`.
 pub const MAX_SESSIONS: u32 = 50;
-/// How many of one person's traces one `agent sessions` reads.
+/// How many of one person's traces one `openobserve sessions` reads.
 ///
 /// The second query scopes by `trace_id IN (…)`, so this is a request-body budget: 200 quoted ids
 /// fit inside a 16 KiB `maxRequestBytes`. More traces than this sets `truncated`.
 pub const MAX_PERSON_TRACES: u32 = 200;
-/// How many of one conversation's messages one `agent answers` reads.
+/// How many of one conversation's messages one `openobserve answers` reads.
 ///
 /// The second query scopes by `trace_id IN (…)`, so this is the same request-body budget as
 /// [`MAX_PERSON_TRACES`]. More messages than this sets `truncated`.
 pub const MAX_CONVERSATION_MESSAGES: u32 = 200;
-/// How many model turns one `agent answers` reads across those messages.
+/// How many model turns one `openobserve answers` reads across those messages.
 ///
 /// Past this the oldest turns are missing, so the messages they belong to are left out whole and
 /// `truncated` is set.
@@ -322,11 +322,11 @@ pub enum Query {
     Search(SearchQuery),
     /// `openobserve trace`.
     Trace(TraceQuery),
-    /// `agent stats`.
+    /// `openobserve stats`.
     AgentStats(AgentStatsQuery),
-    /// `agent sessions`.
+    /// `openobserve sessions`.
     PersonSessions(PersonSessionsQuery),
-    /// `agent answers`.
+    /// `openobserve answers`.
     ConversationAnswers(ConversationAnswersQuery),
     /// `broker providers`, `broker usage`, `broker denials`.
     Broker(BrokerQuery),

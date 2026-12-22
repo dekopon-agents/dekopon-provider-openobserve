@@ -1,4 +1,4 @@
-//! What the `agent` and `broker` words may name in a `SELECT`, and what nothing may.
+//! What the `openobserve` and `broker` words may name in a `SELECT`, and what nothing may.
 //!
 //! The rule is positive: those words select an explicit column list and never `SELECT *`. This
 //! module is the negative half — the list that must never appear in one — so a projection that
@@ -7,10 +7,10 @@
 //! raw policy identifiers and digests, principal/subject/channel/transport identifiers, endpoints
 //! and paths, and every carrier of conversation text.
 //!
-//! Two words are exceptions, each under its own capability. `agent sessions` filters on `principal`
+//! Two reads are exceptions, each with its own grant. `openobserve sessions` filters on `principal`
 //! and reads `conversation_id` and `conversation_thread` to derive an opaque key; none of them
-//! reaches its output. `agent answers` filters on the same two conversation columns and returns the
-//! answers and tool calls of the one conversation the caller named, never its prompts.
+//! reaches its output. `openobserve answers` filters on those same columns and returns only the
+//! answers and tool calls of the named conversation, never its prompts.
 //!
 //! `openobserve sql` and `openobserve search` are deliberately *not* filtered by this list. They
 //! return whatever the statement selects, transcripts included, which is why both are Medium risk
@@ -18,7 +18,7 @@
 //! determined caller walks around with `SELECT *`, and a bound that can be walked around is worse
 //! than an honest capability boundary.
 
-/// Column names the `agent` and `broker` projections must never contain.
+/// Column names the `openobserve` and `broker` projections must never contain.
 ///
 /// Folded to OpenObserve's column spelling: the store replaces every character outside letters,
 /// digits, and underscore, so `decision.allowed` is stored as `decision_allowed`.
@@ -65,7 +65,7 @@ pub const FORBIDDEN_COLUMNS: &[&str] = &[
 /// most plausibly acquire by accident while reaching for a token count.
 pub const FORBIDDEN_PREFIXES: &[&str] = &["gen_ai_", "transcript_", "chat_", "credential_"];
 
-/// Whether one column name is refused in an `agent` or `broker` projection.
+/// Whether one column name is refused in an `openobserve` or `broker` projection.
 #[must_use]
 pub fn is_forbidden(column: &str) -> bool {
     let column = column.trim().to_ascii_lowercase();

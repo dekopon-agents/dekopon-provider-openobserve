@@ -6,13 +6,31 @@ use crate::fit::DEFAULT_MAX_OUTPUT_BYTES;
 use crate::query::{BrokerView, Format, UsageGrouping};
 use crate::window::parse_since;
 
-/// The three disjoint command actions (the broker does not pass the command word).
+/// Both command words share these actions. The broker passes only the action and its arguments.
 #[derive(Debug, Parser)]
 #[command(
     name = "openobserve",
     version,
     about = "Bounded OpenObserve telemetry reads",
-    long_about = "Three words share this action grammar: openobserve trace --since <DURATION> <TRACE-ID>; agent stats --agent <ID>; agent sessions --person <PRINCIPAL> --since <DURATION>; agent answers --conversation <ID> [--thread <THREAD>] --since <DURATION>; broker providers --since <DURATION>; broker usage [--by provider|capability]; broker denials. Only trace, sessions, answers and providers take --since (up to 24h). Stats, usage and denials use a fixed five-minute window. Per-actor grouping is not available."
+    help_template = "{about}
+
+{usage-heading} {usage}
+
+Commands (maximum search requests per read):
+  openobserve stats     One agent's sessions, turns and decisions in the last 5m (3)
+  openobserve sessions  One person's finished sessions by time and agent (2)
+  openobserve answers   An agent's answers and tool calls in one conversation (2)
+  openobserve trace     One trace's spans without events or conversation text (1)
+  broker providers      Providers loaded since the last broker boot (2)
+  broker usage          Broker calls by provider or capability in the last 5m (1)
+  broker denials        Refused calls by capability and reason in the last 5m (1)
+
+Sessions, answers, trace and providers require --since (1s to 24h).
+Usage and denials cannot group by actor. Add --help to any command for details.
+For example, run openobserve stats --agent reviewer
+
+Options:
+{options}"
 )]
 pub struct Commands {
     /// The requested action.
@@ -40,11 +58,7 @@ pub enum Action {
         #[arg(long, default_value_t = DEFAULT_MAX_OUTPUT_BYTES)]
         max_output_bytes: usize,
     },
-    /// One agent's fixed five-minute statistics.
-    #[command(
-        override_usage = "agent stats [OPTIONS] --agent <AGENT>",
-        about = "One agent's fixed five-minute statistics. Both agent stats and openobserve stats run openobserve.agent-stats; retrying the other spelling runs the same capability."
-    )]
+    /// One agent's fixed five-minute statistics (openobserve.agent-stats).
     Stats {
         /// Agent identifier.
         #[arg(long)]
@@ -64,7 +78,6 @@ pub enum Action {
     /// listed. Nor is one that started more than 6h before the --since window opened. conversation
     /// is an opaque key: sessions that share it belong to the same conversation, and null means the
     /// session recorded none. endedAtUs is microseconds since the Unix epoch.
-    #[command(override_usage = "agent sessions [OPTIONS] --person <PERSON> --since <SINCE>")]
     Sessions {
         /// The person, as the principal the broker's policy names them by.
         #[arg(long)]
@@ -91,9 +104,6 @@ pub enum Action {
     ///
     /// A message that started more than 6h before the --since window opened is not listed.
     /// endedAtUs is microseconds since the Unix epoch.
-    #[command(
-        override_usage = "agent answers [OPTIONS] --conversation <CONVERSATION> --since <SINCE>"
-    )]
     Answers {
         /// The conversation's id as dekopon records it; on a threaded transport, the channel's.
         /// Capitals are read as lowercase, which is how ids are recorded.
