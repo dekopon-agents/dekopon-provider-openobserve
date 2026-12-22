@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.0] - 2026-12-22
+
+### Removed
+
+- **Breaking:** the `agent` command. Use `openobserve stats`, `openobserve sessions` and `openobserve answers`. Capabilities and grants keep their names.
+
 ## [0.8.0] - 2026-12-15
 
 ### Added
