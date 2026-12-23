@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.0] - 2026-12-23
+
+### Added
+
+- `openobserve search` runs one `SELECT` or `WITH` query of the caller's own over traces or logs, up to 7 days back. It has its own Medium-risk capability, `openobserve.search`, which reads any stream in the configured organization. Nothing can use it until the owner grants it.
+
 ## [0.9.0] - 2026-12-22
 
 ### Removed

@@ -91,6 +91,21 @@ constraintSets:
         maxRequestBytes: 16384
         maxResponseBytes: 2097152
         allowPlaintextLoopback: true
+  # The caller writes the SQL, so this reads any stream the credential can. policies.cedar grants it.
+  openobserve.search:
+    provider: openobserve
+    effect: read-only
+    risk: Medium
+    constraints:
+      timeoutMs: 30000
+      maxOutputBytes: 131072
+      http:
+        allowedHosts: ["127.0.0.1:5080"]
+        allowedMethods: [POST]
+        maxRequests: 1
+        maxRequestBytes: 32768
+        maxResponseBytes: 4194304
+        allowPlaintextLoopback: true
   openobserve.trace:
     provider: openobserve
     effect: read-only

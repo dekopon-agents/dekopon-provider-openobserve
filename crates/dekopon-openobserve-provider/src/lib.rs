@@ -5,7 +5,7 @@ use std::io::Write;
 use dekopon_otel_query_core::grammar::Commands;
 use dekopon_otel_query_core::query::{
     AgentStatsQuery, BrokerQuery, BrokerView, ConversationAnswersQuery, PersonSessionsQuery, Query,
-    QueryError, TraceQuery,
+    QueryError, SearchQuery, Signal, TraceQuery,
 };
 use dekopon_provider_sdk::provider::endpoint::Base;
 use dekopon_provider_sdk::provider::{
@@ -31,6 +31,8 @@ pub struct AgentStats;
 pub struct PersonSessions;
 /// One conversation's final answers and tool calls.
 pub struct ConversationAnswers;
+/// One caller-written SQL query.
+pub struct Search;
 /// One broker boot and provider row read.
 pub struct BrokerProviders;
 /// One fixed-window broker aggregate.
@@ -94,6 +96,21 @@ pub struct ConversationAnswersInput {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+/// The caller's own SQL, without a caller-controlled destination.
+pub struct SearchInput {
+    sql: String,
+    #[serde(default = "default_signal")]
+    signal: Signal,
+    since_seconds: u64,
+    #[serde(default = "default_limit")]
+    limit: u32,
+    #[serde(default)]
+    format: dekopon_otel_query_core::query::Format,
+    #[serde(default = "default_output")]
+    max_output_bytes: usize,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 /// Provider rows, bounded to 24 hours.
 pub struct ProvidersInput {
     since_seconds: u64,
@@ -116,6 +133,9 @@ pub struct UsageInput {
     format: dekopon_otel_query_core::query::Format,
     #[serde(default = "default_output")]
     max_output_bytes: usize,
+}
+fn default_signal() -> Signal {
+    Signal::Traces
 }
 fn default_limit() -> u32 {
     100
@@ -152,6 +172,7 @@ schema!(
     "ConversationAnswersInput",
     manifest::conversation_answers_schema()
 );
+schema!(SearchInput, "SearchInput", manifest::search_schema());
 schema!(
     ProvidersInput,
     "ProvidersInput",
@@ -166,8 +187,7 @@ schema!(
 impl Provider for OpenObserveProvider {
     const ID: &'static str = "openobserve";
     const COMMAND_WORDS: &'static [&'static str] = &["openobserve", "broker"];
-    const DESCRIPTION: &'static str =
-        "Reads configured OpenObserve telemetry with bounded generated queries";
+    const DESCRIPTION: &'static str = "Reads configured OpenObserve telemetry with bounded queries";
     type Args = Commands;
     type Capabilities = (
         Trace,
@@ -176,6 +196,7 @@ impl Provider for OpenObserveProvider {
         ConversationAnswers,
         BrokerProviders,
         BrokerUsage,
+        Search,
     );
     fn propose(args: Self::Args, _stdin_piped: bool) -> Result<Proposal<Self>, Usage> {
         let (name, input) =
@@ -185,6 +206,7 @@ impl Provider for OpenObserveProvider {
             "agent-stats" => typed::<AgentInput, AgentStats>(input),
             "person-sessions" => typed::<PersonSessionsInput, PersonSessions>(input),
             "conversation-answers" => typed::<ConversationAnswersInput, ConversationAnswers>(input),
+            "search" => typed::<SearchInput, Search>(input),
             "broker-providers" => typed::<ProvidersInput, BrokerProviders>(input),
             "broker-usage" => typed::<UsageInput, BrokerUsage>(input),
             _ => Err(Usage::new("unknown action")),
@@ -200,7 +222,7 @@ where
     Ok(Proposal::to::<C>(input))
 }
 
-/// Sanitized provider failure; no upstream body or owner setting is displayed.
+/// Sanitized provider failure; no owner setting is displayed, and only `search` quotes the store.
 #[derive(Debug)]
 pub struct ProviderError {
     code: &'static str,
@@ -305,6 +327,7 @@ where
         "conversation-answers" => Query::ConversationAnswers(
             serde_json::from_value::<ConversationAnswersQuery>(value).map_err(invalid)?,
         ),
+        "search" => Query::Search(serde_json::from_value::<SearchQuery>(value).map_err(invalid)?),
         "broker-providers" | "broker-usage" => {
             let query: BrokerQuery = serde_json::from_value(value).map_err(invalid)?;
             if (name == "broker-providers") != (query.view == BrokerView::Providers) {
@@ -396,6 +419,13 @@ capability!(
     "Five-minute broker usage or denials without per-actor groups",
     Low,
     UsageInput
+);
+capability!(
+    Search,
+    "search",
+    "The caller's own SQL over any trace or log stream within 7 days, conversation text included",
+    Medium,
+    SearchInput
 );
 
 #[cfg(target_arch = "wasm32")]
@@ -532,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn overview_describes_seven_reads_before_the_help_cutoff() {
+    fn overview_describes_eight_reads_before_the_help_cutoff() {
         let text = help_text(&["--help"]);
         assert!(text.len() < 2048, "{} bytes", text.len());
         for (command, detail) in [
@@ -540,6 +570,7 @@ mod tests {
             ("openobserve sessions", "finished sessions"),
             ("openobserve answers", "answers and tool calls"),
             ("openobserve trace", "spans"),
+            ("openobserve search", "Your own SQL"),
             ("broker providers", "loaded"),
             ("broker usage", "calls"),
             ("broker denials", "reason"),
@@ -559,6 +590,7 @@ mod tests {
             ("stats", "Usage: openobserve stats"),
             ("sessions", "Usage: openobserve sessions"),
             ("answers", "Usage: openobserve answers"),
+            ("search", "Usage: openobserve search"),
             ("providers", "Usage: broker providers"),
             ("usage", "Usage: broker usage"),
             ("denials", "Usage: broker denials"),
@@ -586,6 +618,130 @@ mod tests {
                     assert!(stdout.contains("openobserve.agent-stats"), "{stdout}");
                 }
             }
+        }
+    }
+
+    fn search_with(status: u16, body: &str, mut input: Value) -> Result<Value, ProviderError> {
+        input["sinceSeconds"] = json!(3600);
+        input["signal"] = json!("traces");
+        invoke_with("search", input, &settings(), NOW, |_| {
+            Ok(Response {
+                status,
+                ..response(body)
+            })
+        })
+    }
+
+    #[test]
+    fn a_search_sends_the_callers_sql_to_the_chosen_signal_in_one_request() {
+        use dekopon_provider_sdk::{CommandRunOutcome, provider};
+        let sql = r#"SELECT body FROM "other" LIMIT 5"#;
+        let argv = [
+            "search", "--type", "logs", "--since", "7d", "--limit", "20", sql,
+        ]
+        .map(str::to_owned);
+        let CommandRunOutcome::Proposed {
+            capability, input, ..
+        } = provider::command::<OpenObserveProvider>(&argv, false)
+        else {
+            panic!("expected a proposal");
+        };
+        assert_eq!(capability.as_str(), "openobserve.search");
+        let mut sent = vec![];
+        invoke_with("search", input, &settings(), NOW, |request| {
+            sent.push(request);
+            Ok(response(r#"{"hits":[],"total":0}"#))
+        })
+        .expect("an answer");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].uri,
+            "https://example.com/openobserve/api/default/_search?type=logs"
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&sent[0].body).unwrap()["query"],
+            json!({"sql":sql,"start_time":NOW-604_800_000_000,"end_time":NOW,"from":0,"size":21})
+        );
+    }
+
+    #[test]
+    fn a_search_says_truncated_when_rows_were_left_out() {
+        let body = r#"{"hits":[{"n":1},{"n":2},{"n":3}],"total":3}"#;
+        let read = |body, limit| search_with(200, body, json!({"sql":"SELECT 1","limit":limit}));
+        let whole = read(body, 3).unwrap();
+        assert_eq!(whole["truncated"], false);
+        let cut = read(body, 2).unwrap();
+        assert_eq!(
+            (&cut["returned"], &cut["truncated"]),
+            (&json!(2), &json!(true))
+        );
+        let partial = read(r#"{"hits":[{"n":1}],"total":1,"is_partial":true}"#, 3).unwrap();
+        assert_eq!(partial["truncated"], true);
+
+        let wide = json!({"hits":[{"events":"x".repeat(4096)}],"total":1}).to_string();
+        let error = search_with(200, &wide, json!({"sql":"SELECT 1","maxOutputBytes":1024}))
+            .expect_err("no row fits");
+        assert!(error.message.contains("select fewer columns"), "{error}");
+    }
+
+    #[test]
+    fn a_refused_search_quotes_a_bounded_reason_and_the_other_reads_do_not() {
+        for (body, reason) in [
+            (
+                include_str!("../tests/fixtures/search-400-absent-column.json"),
+                "unknown field 'usage_nonexistent_tokens'; the store suggests: usage_output_tokens",
+            ),
+            (
+                include_str!("../tests/fixtures/search-400-sql-error.json"),
+                "Expected an SQL statement, found: audit",
+            ),
+            (
+                include_str!("../tests/fixtures/search-400-type-error.json"),
+                "failed to match any signature",
+            ),
+        ] {
+            let error = search_with(400, body, json!({"sql":"SELECT 1"})).expect_err("refused");
+            assert_eq!(error.code, "upstream-failure");
+            assert!(error.message.contains(reason), "{error}");
+            let fixed = invoke_with(
+                "trace",
+                json!({"traceId":"0af7651916cd43dd8448eb211c80319c","sinceSeconds":300}),
+                &settings(),
+                NOW,
+                |_| {
+                    Ok(Response {
+                        status: 400,
+                        ..response(body)
+                    })
+                },
+            )
+            .expect_err("refused");
+            assert!(!fixed.message.contains(reason), "{fixed}");
+        }
+        let long = json!({"message": format!("line\n{}", "é".repeat(5_000))}).to_string();
+        let error = search_with(400, &long, json!({"sql":"SELECT 1"})).expect_err("refused");
+        assert!(error.message.chars().count() < 1_100);
+        assert!(!error.message.contains('\n'));
+        for (status, body) in [
+            (400, "<html>proxy</html>"),
+            (401, r#"{"message":"secret"}"#),
+        ] {
+            let error = search_with(status, body, json!({"sql":"SELECT 1"})).expect_err("refused");
+            assert!(error.message.contains(&status.to_string()), "{error}");
+            assert!(!error.message.contains("proxy") && !error.message.contains("secret"));
+        }
+    }
+
+    #[test]
+    fn search_help_teaches_the_columns_and_two_worked_examples() {
+        let text = help_text(&["search", "--help"]);
+        for said in [
+            r#"'SELECT * FROM "dekopon" LIMIT 1'"#,
+            "Slowest spans by name",
+            "One trace's spans in order",
+            "At most 500 rows",
+        ] {
+            assert!(text.contains(said), "{said}: {text}");
         }
     }
 
@@ -1677,6 +1833,21 @@ mod tests {
                 json!({"view":"providers", "sinceSeconds":86401}),
             ),
             ("broker-usage", json!({"view":"usage", "by":"agent"})),
+            ("search", json!({"sql":"SELECT 1"})),
+            ("search", json!({"sql":"SELECT 1", "sinceSeconds":604_801})),
+            (
+                "search",
+                json!({"sql":"SELECT 1", "sinceSeconds":60, "limit":501}),
+            ),
+            (
+                "search",
+                json!({"sql":"SELECT 1", "sinceSeconds":60, "signal":"metrics"}),
+            ),
+            ("search", json!({"sql":"DELETE FROM x", "sinceSeconds":60})),
+            (
+                "search",
+                json!({"sql":"SELECT 1; SELECT 2", "sinceSeconds":60}),
+            ),
             ("person-sessions", json!({"person":"alice"})),
             (
                 "person-sessions",

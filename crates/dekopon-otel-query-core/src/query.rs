@@ -16,7 +16,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::fit::{DEFAULT_MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES_CEILING, MIN_OUTPUT_BYTES};
-use crate::window::{AGGREGATE_WINDOW_SECONDS, MAX_WINDOW_SECONDS, Window};
+use crate::window::{
+    AGGREGATE_WINDOW_SECONDS, MAX_SEARCH_WINDOW_SECONDS, MAX_WINDOW_SECONDS, Window,
+};
 
 pub const MAX_LIMIT: u32 = 500;
 pub const DEFAULT_LIMIT: u32 = 100;
@@ -204,7 +206,7 @@ impl Scope {
     }
 }
 
-/// An internal backend-neutral statement used by core tests; not exposed by any capability.
+/// A statement the caller wrote. It names its own stream, so [`Scope::stream`] is not read.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SearchQuery {
@@ -318,7 +320,7 @@ fn default_group_limit() -> u32 {
 /// The typed form of one authorized invocation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Query {
-    /// `openobserve sql` and `openobserve search`.
+    /// `openobserve search`.
     Search(SearchQuery),
     /// `openobserve trace`.
     Trace(TraceQuery),
@@ -351,7 +353,7 @@ impl Query {
         match self {
             Self::Search(query) => {
                 query.scope.validate()?;
-                check_row_window(&query.scope)?;
+                check_window(&query.scope, MAX_SEARCH_WINDOW_SECONDS)?;
                 check_limit(query.limit)?;
                 query.sql = check_statement(&query.sql)?;
             }
@@ -449,10 +451,17 @@ impl fmt::Display for QueryError {
 }
 
 fn check_row_window(scope: &Scope) -> Result<(), QueryError> {
-    if !matches!(scope.since_seconds, Some(1..=MAX_WINDOW_SECONDS)) {
-        return Err(QueryError::invalid(
-            "sinceSeconds must be between 1 and 86400 seconds",
-        ));
+    check_window(scope, MAX_WINDOW_SECONDS)
+}
+
+fn check_window(scope: &Scope, maximum: u64) -> Result<(), QueryError> {
+    if !scope
+        .since_seconds
+        .is_some_and(|seconds| (1..=maximum).contains(&seconds))
+    {
+        return Err(QueryError::invalid(format!(
+            "sinceSeconds must be between 1 and {maximum} seconds"
+        )));
     }
     Ok(())
 }
@@ -545,7 +554,7 @@ fn check_conversation(flag: &str, id: &str) -> Result<String, QueryError> {
     Ok(id.to_ascii_lowercase())
 }
 
-/// The whole SQL policy: one statement, starting with `SELECT`, with no embedded `;`.
+/// The whole SQL policy: one statement, starting with `SELECT` or `WITH`, with no embedded `;`.
 ///
 /// Not a parser, on purpose — #250's non-goals rule one out. It is a gate against the two things
 /// that turn one authorized read into something else: a second statement, and a statement that is
@@ -554,28 +563,30 @@ fn check_conversation(flag: &str, id: &str) -> Result<String, QueryError> {
 pub fn check_statement(sql: &str) -> Result<String, QueryError> {
     let trimmed = sql.trim().trim_end_matches(';').trim();
     if trimmed.is_empty() {
-        return Err(QueryError::invalid("the statement is empty"));
+        return Err(QueryError::invalid(
+            "the statement is empty; send one SELECT or WITH query",
+        ));
     }
     if trimmed.len() > 8 * 1024 {
         return Err(QueryError::invalid(format!(
-            "the statement is {} bytes; the maximum is 8192",
+            "the statement is {} bytes; shorten it to at most 8192",
             trimmed.len()
         )));
     }
     if trimmed.contains(';') {
         return Err(QueryError::invalid(
-            "one statement only: `;` is refused anywhere but at the end",
+            "one statement only: `;` is refused anywhere but at the end, even in a string; run each \
+             query in its own call, and match a literal `;` with LIKE and `_`",
         ));
     }
     let head = trimmed
-        .split_whitespace()
+        .split(|letter: char| !letter.is_ascii_alphanumeric() && letter != '_')
         .next()
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    if head != "SELECT" && head != "WITH" {
-        return Err(QueryError::invalid(format!(
-            "the statement starts with {head}; only SELECT (or a WITH that ends in one) is read-only"
-        )));
+        .unwrap_or_default();
+    if !head.eq_ignore_ascii_case("SELECT") && !head.eq_ignore_ascii_case("WITH") {
+        return Err(QueryError::invalid(
+            "this command only reads: start the statement with SELECT or WITH, with no comment before it",
+        ));
     }
     Ok(trimmed.to_owned())
 }
@@ -678,9 +689,12 @@ mod tests {
             check_statement("with t as (select 1) select * from t").expect("accepted"),
             "with t as (select 1) select * from t"
         );
+        check_statement("SELECT* FROM x").expect("a keyword ends at punctuation");
         for refused in [
             "",
             "   ",
+            "SELECTED",
+            "-- why\nSELECT 1",
             "DELETE FROM \"dekopon\"",
             "DROP TABLE x",
             "SELECT 1; SELECT 2",

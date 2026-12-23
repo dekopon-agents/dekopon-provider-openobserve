@@ -78,6 +78,46 @@ pub(crate) fn hits(response: &Response) -> Result<(Vec<Value>, u64), QueryError>
     Ok((rows, total))
 }
 
+/// The most characters of the store's own refusal that reach the agent.
+const MAX_QUOTED_REFUSAL: usize = 1_000;
+
+/// Reads a caller-written statement's answer; the flag says the store left something out.
+///
+/// The caller can only repair its own SQL from the store's reason, so this quotes it. [`hits`]
+/// never does: there the statement is this provider's and the reason would help nobody.
+pub(crate) fn searched(response: &Response) -> Result<(Vec<Value>, bool), QueryError> {
+    let body = serde_json::from_slice::<Value>(&response.body).unwrap_or(Value::Null);
+    if matches!(response.status, 400 | 404 | 500)
+        && let Some(reason) = refusal(&body)
+    {
+        return Err(QueryError::upstream(format!(
+            "the store answered {}: {reason}",
+            response.status
+        )));
+    }
+    let (rows, _) = hits(response)?;
+    Ok((rows, body["is_partial"] == true))
+}
+
+fn refusal(body: &Value) -> Option<String> {
+    let mut parts: Vec<String> = ["message", "error", "error_detail"]
+        .iter()
+        .filter_map(|key| body[*key].as_str())
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if let Some(names) = body["suggestions"].as_array() {
+        let names: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
+        if !names.is_empty() {
+            parts.push(format!("the store suggests: {}", names.join(", ")));
+        }
+    }
+    let text = parts
+        .join("; ")
+        .replace(|letter: char| letter.is_control(), " ");
+    (!text.is_empty()).then(|| text.chars().take(MAX_QUOTED_REFUSAL).collect())
+}
+
 #[derive(Debug, PartialEq)]
 enum StatementRefusal {
     TypeOrFunction,
@@ -124,8 +164,8 @@ impl StatementRefusal {
     }
 }
 
-/// The upstream's body can repeat configured destinations or generated SQL, so only the
-/// status and fixed provider-authored hints reach the agent.
+/// The upstream's body can repeat configured destinations or generated SQL, so outside
+/// [`searched`] only the status and fixed provider-authored hints reach the agent.
 fn describe_failure(response: &Response) -> String {
     let hint = match response.status {
         401 | 403 => " (the injected credential was refused; check the OpenObserve user's role)",
