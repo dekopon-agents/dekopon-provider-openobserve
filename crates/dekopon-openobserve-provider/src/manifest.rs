@@ -1,11 +1,11 @@
-//! Closed input schemas derived by the SDK from these six typed capability inputs.
+//! Closed input schemas derived by the SDK from these typed capability inputs.
 use dekopon_otel_query_core::fit::{
     DEFAULT_MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES_CEILING, MIN_OUTPUT_BYTES,
 };
 use dekopon_otel_query_core::query::{
     DEFAULT_GROUPS, DEFAULT_LIMIT, MAX_CONVERSATION_ID, MAX_GROUPS, MAX_LIMIT,
 };
-use dekopon_otel_query_core::window::MAX_WINDOW_SECONDS;
+use dekopon_otel_query_core::window::{MAX_SEARCH_WINDOW_SECONDS, MAX_WINDOW_SECONDS};
 use serde_json::{Value, json};
 
 fn scope_properties(row: bool) -> serde_json::Map<String, Value> {
@@ -32,6 +32,30 @@ fn scope_properties(row: bool) -> serde_json::Map<String, Value> {
 }
 fn schema(properties: serde_json::Map<String, Value>, required: &[&str]) -> Value {
     json!({"type":"object", "required": required, "additionalProperties": false, "properties": properties})
+}
+/// Caller-written SQL schema.
+pub(crate) fn search_schema() -> Value {
+    let mut properties = scope_properties(false);
+    properties.insert(
+        "sinceSeconds".into(),
+        json!({
+            "type": "integer", "minimum": 1, "maximum": MAX_SEARCH_WINDOW_SECONDS,
+            "description": "How far back to look, in seconds; at most 7 days."
+        }),
+    );
+    properties.insert(
+        "signal".into(),
+        json!({"type": "string", "enum": ["traces", "logs"], "default": "traces"}),
+    );
+    properties.insert("sql".into(), json!({
+        "type": "string", "minLength": 1,
+        "description": "One SELECT or WITH query, at most 8192 bytes, naming the stream in FROM. A grant can read any stream in the owner's organization, prompts and answers included."
+    }));
+    properties.insert(
+        "limit".into(),
+        json!({"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": DEFAULT_LIMIT}),
+    );
+    schema(properties, &["sql", "sinceSeconds"])
 }
 /// Projected trace query schema.
 pub(crate) fn trace_schema() -> Value {
