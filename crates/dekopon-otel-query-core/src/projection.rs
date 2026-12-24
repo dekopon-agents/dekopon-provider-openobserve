@@ -1,4 +1,4 @@
-//! What the `openobserve` reads may name in a `SELECT`, and what nothing may.
+//! What the fixed `openobserve` reads may name in a `SELECT`, and what nothing may.
 //!
 //! The rule is positive: those reads select an explicit column list and never `SELECT *`. This
 //! module is the negative half — the list that must never appear in one — so a projection that

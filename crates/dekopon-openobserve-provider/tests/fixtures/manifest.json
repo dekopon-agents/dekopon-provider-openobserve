@@ -1,7 +1,7 @@
 {
   "apiVersion": "dekopon.dev/provider/v1alpha1",
   "id": "openobserve",
-  "description": "Reads configured OpenObserve telemetry with bounded generated queries",
+  "description": "Reads configured OpenObserve telemetry with bounded queries",
   "capabilities": [
     {
       "id": "openobserve.trace",
@@ -280,6 +280,63 @@
         },
         "required": [
           "view"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "id": "openobserve.search",
+      "description": "The caller's own SQL over any trace or log stream within 7 days, conversation text included",
+      "effect": "read-only",
+      "risk": "Medium",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "default": "json",
+            "description": "One JSON object or a fixed-width table; both carry truncation information.",
+            "enum": [
+              "json",
+              "table"
+            ],
+            "type": "string"
+          },
+          "limit": {
+            "default": 100,
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxOutputBytes": {
+            "default": 65536,
+            "description": "Fit the result under this many bytes; the grant's ceiling is authoritative.",
+            "maximum": 1048576,
+            "minimum": 1024,
+            "type": "integer"
+          },
+          "signal": {
+            "default": "traces",
+            "enum": [
+              "traces",
+              "logs"
+            ],
+            "type": "string"
+          },
+          "sinceSeconds": {
+            "description": "How far back to look, in seconds; at most 7 days.",
+            "maximum": 604800,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "sql": {
+            "description": "One SELECT or WITH query, at most 8192 bytes, naming the stream in FROM. A grant can read any stream in the owner's organization, prompts and answers included.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sql",
+          "sinceSeconds"
         ],
         "type": "object"
       }

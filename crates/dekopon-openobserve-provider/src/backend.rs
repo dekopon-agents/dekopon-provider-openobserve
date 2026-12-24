@@ -84,7 +84,7 @@ impl Backend for OpenObserve {
         let window = self.window(query);
         match query {
             Query::Search(search) if prior.is_empty() => {
-                wire::search(scope, search.signal, &search.sql, window, search.limit).map(Some)
+                wire::search(scope, search.signal, &search.sql, window, search.limit + 1).map(Some)
             }
             Query::Trace(trace) if prior.is_empty() => wire::search(
                 scope,
@@ -249,19 +249,31 @@ impl Backend for OpenObserve {
     fn fold(&self, query: &Query, responses: &[Response]) -> Result<Value, QueryError> {
         let scope = query.scope();
         match query {
-            Query::Search(_) => {
+            Query::Search(search) => {
                 let response = responses
                     .first()
                     .ok_or_else(|| QueryError::upstream("the store answered nothing"))?;
-                let (rows, total) = wire::hits(response)?;
-                Ok(fit_rows(rows, Some(total), scope.max_output_bytes))
+                let (rows, partial) = wire::searched(response)?;
+                let answer = fit_limited(rows, search.limit, partial, scope.max_output_bytes);
+                if answer["returned"] == 0 && answer["truncated"] == true && !partial {
+                    return Err(QueryError::invalid(
+                        "the first row alone is larger than --max-output-bytes; select fewer columns, \
+                         cut a long one with substr(), or raise --max-output-bytes",
+                    ));
+                }
+                Ok(answer)
             }
             Query::Trace(trace) => {
                 let response = responses
                     .first()
                     .ok_or_else(|| QueryError::upstream("the store answered nothing"))?;
                 let (rows, _) = wire::hits(response)?;
-                Ok(fit_limited(rows, trace.limit, scope.max_output_bytes))
+                Ok(fit_limited(
+                    rows,
+                    trace.limit,
+                    false,
+                    scope.max_output_bytes,
+                ))
             }
             Query::AgentStats(stats) => {
                 let sessions = trace_ids(
@@ -355,7 +367,12 @@ impl Backend for OpenObserve {
                         .first()
                         .ok_or_else(|| QueryError::upstream("the store answered nothing"))?;
                     let (rows, _) = wire::hits(response)?;
-                    Ok(fit_limited(rows, broker.limit, scope.max_output_bytes))
+                    Ok(fit_limited(
+                        rows,
+                        broker.limit,
+                        false,
+                        scope.max_output_bytes,
+                    ))
                 }
             },
         }
@@ -365,10 +382,11 @@ impl Backend for OpenObserve {
 /// Fits rows fetched with one more than `limit` asked for.
 ///
 /// OpenObserve's `total` is the number of hits returned, not a match count, so the extra row is the
-/// only way to learn that the store held more than the caller asked for.
-fn fit_limited(mut rows: Vec<Value>, limit: u32, max_output_bytes: usize) -> Value {
+/// only way to learn that the store held more than the caller asked for. `partial` is the store
+/// saying so itself.
+fn fit_limited(mut rows: Vec<Value>, limit: u32, partial: bool, max_output_bytes: usize) -> Value {
     let limit = limit as usize;
-    let more = rows.len() > limit;
+    let more = partial || rows.len() > limit;
     rows.truncate(limit);
     let total = if more { None } else { Some(rows.len() as u64) };
     fit_rows(rows, total, max_output_bytes)

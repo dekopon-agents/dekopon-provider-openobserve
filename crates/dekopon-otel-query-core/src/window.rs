@@ -9,6 +9,8 @@ use std::fmt;
 
 /// The largest window any word will accept, in seconds.
 pub const MAX_WINDOW_SECONDS: u64 = 24 * 60 * 60;
+/// The largest window `openobserve search` will accept, in seconds.
+pub const MAX_SEARCH_WINDOW_SECONDS: u64 = 7 * 24 * 60 * 60;
 /// Non-agent-widenable interval for aggregate views.
 pub const AGGREGATE_WINDOW_SECONDS: u64 = 300;
 
@@ -20,8 +22,8 @@ pub const MIN_WINDOW_SECONDS: u64 = 1;
 pub enum WindowError {
     /// The value did not parse as `<integer><unit>`.
     Malformed(String),
-    /// The value parsed but exceeded the 24-hour cap.
-    TooLong { seconds: u64 },
+    /// The value parsed but exceeded the word's cap.
+    TooLong { seconds: u64, maximum: u64 },
     /// The value parsed to zero.
     TooShort,
 }
@@ -33,9 +35,10 @@ impl fmt::Display for WindowError {
                 formatter,
                 "--since {value}: expected a duration like 30m, 24h, 7d (units s, m, h, d)"
             ),
-            Self::TooLong { seconds } => write!(
+            Self::TooLong { seconds, maximum } => write!(
                 formatter,
-                "--since is {seconds}s; the maximum window is {MAX_WINDOW_SECONDS}s (24h)"
+                "--since is {seconds}s; the maximum window is {maximum}s ({}h)",
+                maximum / 3_600
             ),
             Self::TooShort => formatter.write_str("--since must be at least 1s"),
         }
@@ -91,12 +94,12 @@ impl Window {
     }
 }
 
-/// Parses `<integer><unit>` into seconds and applies the 24-hour cap.
+/// Parses `<integer><unit>` into seconds and applies the word's cap.
 ///
 /// Deliberately not a general duration parser: no fractions, no compound `1h30m`, no unit beyond
 /// `s`/`m`/`h`/`d`. A model that types something else gets a usage error naming the four units,
 /// which is a shorter road to a working call than a parser that quietly accepts `1.5h`.
-pub fn parse_since(value: &str) -> Result<u64, WindowError> {
+pub fn parse_since(value: &str, maximum: u64) -> Result<u64, WindowError> {
     let malformed = || WindowError::Malformed(value.to_owned());
     let (digits, unit) = value.split_at(value.len().saturating_sub(1));
     let multiplier = match unit {
@@ -117,15 +120,27 @@ pub fn parse_since(value: &str) -> Result<u64, WindowError> {
     if seconds < MIN_WINDOW_SECONDS {
         return Err(WindowError::TooShort);
     }
-    if seconds > MAX_WINDOW_SECONDS {
-        return Err(WindowError::TooLong { seconds });
+    if seconds > maximum {
+        return Err(WindowError::TooLong { seconds, maximum });
     }
     Ok(seconds)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_WINDOW_SECONDS, Window, WindowError, parse_since};
+    use super::{MAX_SEARCH_WINDOW_SECONDS, MAX_WINDOW_SECONDS, Window, WindowError};
+
+    fn parse_since(value: &str) -> Result<u64, WindowError> {
+        super::parse_since(value, MAX_WINDOW_SECONDS)
+    }
+
+    #[test]
+    fn a_search_reaches_seven_days_and_no_further() {
+        let parse = |value| super::parse_since(value, MAX_SEARCH_WINDOW_SECONDS);
+        assert_eq!(parse("7d"), Ok(604_800));
+        let refused = parse("8d").unwrap_err().to_string();
+        assert!(refused.contains("604800s (168h)"), "{refused}");
+    }
 
     #[test]
     fn the_four_units_parse_and_nothing_else_does() {
@@ -149,13 +164,15 @@ mod tests {
         assert_eq!(
             parse_since("31d"),
             Err(WindowError::TooLong {
-                seconds: 31 * 24 * 60 * 60
+                seconds: 31 * 24 * 60 * 60,
+                maximum: MAX_WINDOW_SECONDS
             })
         );
         assert_eq!(
             parse_since("721h"),
             Err(WindowError::TooLong {
-                seconds: 721 * 60 * 60
+                seconds: 721 * 60 * 60,
+                maximum: MAX_WINDOW_SECONDS
             })
         );
         assert_eq!(parse_since("0s"), Err(WindowError::TooShort));

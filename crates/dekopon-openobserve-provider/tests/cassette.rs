@@ -142,6 +142,31 @@ fn model_origin_controls_fail_before_http() {
 }
 
 #[test]
+fn a_search_reads_traces_by_default_and_cannot_choose_its_destination() {
+    let native = Native::<OpenObserveProvider>::new()
+        .clock(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_789_084_800))
+        .settings(settings("https://fixture.example.test"))
+        .http(HttpScript::new("fixture.example.test", "POST", response()));
+    let output = native.call(
+        "openobserve.search",
+        r#"{"sql":"SELECT 1","sinceSeconds":300}"#,
+    );
+    assert_eq!(output.status, 0, "{}", output.stderr);
+    assert_eq!(native.requests().len(), 1);
+    assert!(native.requests()[0].uri.ends_with("_search?type=traces"));
+
+    for key in ["url", "baseUrl", "endpoint", "org", "stream"] {
+        let native =
+            Native::<OpenObserveProvider>::new().settings(settings("https://fixture.example.test"));
+        let mut value = json!({"sql":"SELECT 1","sinceSeconds":300});
+        value[key] = json!("untrusted");
+        let output = native.call("openobserve.search", &value.to_string());
+        assert_ne!(output.status, 0, "{key}");
+        assert!(native.requests().is_empty());
+    }
+}
+
+#[test]
 fn real_component_replays_synthetic_response() {
     let component =
         std::env::var_os("DEKOPON_PROVIDER_COMPONENT").expect("fresh component required");

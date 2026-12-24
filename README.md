@@ -1,7 +1,7 @@
 # dekopon-provider-openobserve
 
 A bounded, read-only OpenObserve telemetry provider for Dekopon. The agent cannot choose the
-endpoint, organization, stream, or SQL. The broker owner supplies one endpoint through
+endpoint or organization, and only `openobserve.search` lets it write SQL and name a stream. The broker owner supplies one endpoint through
 `providerSettings.openobserve` and grants individual capabilities with HTTP constraints and a
 destination-bound search credential. This protects **agent-authored requests**; an OSS OpenObserve account
 is not a stream-level RBAC boundary against a compromised provider or direct access to the store.
@@ -35,7 +35,8 @@ configure `http.nonPublicHttps`. Private CA trust is separately configured with
 Only one owner-configured endpoint is supported. The provider validates the configured URL,
 organization and stream before making a request and refuses any caller-supplied `url`, `org`, or
 `stream`, including direct capability calls. HTTP transport errors are classified without echoing
-host messages; upstream error bodies are not shown to the model.
+host messages. Upstream error bodies are not shown to the model, except that `openobserve.search`
+quotes up to 1,000 characters of the store's reason so the agent can fix its query.
 
 ## Capabilities and commands
 
@@ -47,13 +48,21 @@ host messages; upstream error bodies are not shown to the model.
 | `openobserve.conversation-answers` | `openobserve answers --conversation <ID> --thread <THREAD> --since 1h` | 2 |
 | `openobserve.broker-providers` | `openobserve providers --since 1d` | 2 |
 | `openobserve.broker-usage` | `openobserve usage --by capability`, `openobserve denials` | 1 |
+| `openobserve.search` | `openobserve search --since 6h 'SELECT ...'` | 1 |
 
-All six return explicitly projected fields, not policy IDs, credential names or paths. Only
-`openobserve.conversation-answers` returns conversation text or reads span events, and it is the one
-Medium-risk capability; the rest are Low. **There is no `openobserve.search`, `openobserve sql`,
-`search --where`, or SQL-bearing input field.** Both command parsing and direct invocation reject attempts to supply
-these. A future raw-SQL tool would require an explicit, wider authorization decision; attaching a
-stream name to arbitrary SQL would not enforce a stream boundary.
+The first six return explicitly projected fields, not policy IDs, credential names or paths. Of
+those, only `openobserve.conversation-answers` returns conversation text or reads span events, and it
+is Medium risk; the other five are Low.
+
+**`openobserve.search` runs the caller's own SQL, so granting it is a separate, wider decision.** It
+is Medium risk. A grant reads every trace and log stream the injected credential can read in the
+configured organization, prompts, answers, tool output and names included. The configured `stream`
+does not limit it. The provider does not decide who may use it: name the principals in the broker's
+Cedar policy, and do not grant it where the other six are enough. It takes one `SELECT` or `WITH`
+statement of at most 8,192 bytes, `--type traces|logs`, `--since` up to 7 days and `--limit` up to
+500, which holds whatever `LIMIT` the SQL has. `truncated` is also true when the store reports a partial
+answer. Suggested constraints: `maxRequests: 1`, `maxRequestBytes: 32768`,
+`maxResponseBytes: 4194304`, `timeoutMs: 30000`. `openobserve search --help` has worked examples.
 
 `openobserve sessions` lists one person's finished sessions, newest first, as `traceId`, `agent`,
 `endedAtUs` and `conversation`. It has its own capability because it is the one read that finds
@@ -80,14 +89,14 @@ One read takes the newest 200 messages and their newest 1,000 model turns; past 
 is true, and a message whose turns were not all read is left out. `--format table` cuts every cell to
 48 characters, so use JSON to read an answer whole.
 
-Only trace, session, answer and provider row reads accept `--since` (1 second through 24 hours); all aggregate
+Trace, session, answer and provider row reads accept `--since` (1 second through 24 hours), and search up to 7 days; all fixed aggregate
 queries use exactly five minutes measured against one clock read per authorized invoke. This
 short slice does not guarantee a memory bound under an ingestion spike. All commands accept
 `--format json|table` and `--max-output-bytes`; trace has `--limit` (1–500), and usage/denials
 have `--limit` (1–50, default 20). Per-actor usage grouping is removed; denials no longer group
 by actor. JSON is the default and
 contains `rows`, `returned`, `total`, `truncated` and `omittedRows`. When the store holds more
-rows than `--limit` (trace, usage, denials), `truncated` is true and `total` and `omittedRows`
+rows than `--limit` (trace, search, usage, denials), `truncated` is true and `total` and `omittedRows`
 are null, because OpenObserve does not count past the limit. `openobserve stats` returns a statistics
 object whose `turns.succeeded` and `turns.failed` are null: the turn outcome is never read. Command proposals carry only relative seconds. The broker's clock is read once
 at invocation to form an absolute OpenObserve microsecond window. Results are fitted under the
@@ -95,8 +104,7 @@ provider output ceiling, while the broker's `maxOutputBytes` is the authoritativ
 
 The `dekopon-otel-query-core` crate owns the bounded grammar and output format; the Wasm component
 owns OpenObserve `_search` request planning. The provider never sets an Authorization header: the
-native broker HTTP host injects the bound credential. Rows and upstream responses are untrusted;
-this is a telemetry-summary capability, not a general SQL executor.
+native broker HTTP host injects the bound credential. Rows and upstream responses are untrusted.
 
 ## Build and validation
 
