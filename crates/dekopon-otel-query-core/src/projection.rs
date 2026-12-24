@@ -1,6 +1,6 @@
-//! What the `openobserve` and `broker` words may name in a `SELECT`, and what nothing may.
+//! What the `openobserve` reads may name in a `SELECT`, and what nothing may.
 //!
-//! The rule is positive: those words select an explicit column list and never `SELECT *`. This
+//! The rule is positive: those reads select an explicit column list and never `SELECT *`. This
 //! module is the negative half — the list that must never appear in one — so a projection that
 //! grows a column is a test failure rather than a leak. It is `inspect_agent_config`'s `omitted`
 //! list (`crates/dekopon-agent/src/meta.rs`) applied to a stats view: credential values and names,
@@ -18,7 +18,7 @@
 //! determined caller walks around with `SELECT *`, and a bound that can be walked around is worse
 //! than an honest capability boundary.
 
-/// Column names the `openobserve` and `broker` projections must never contain.
+/// Column names the `openobserve` projections must never contain.
 ///
 /// Folded to OpenObserve's column spelling: the store replaces every character outside letters,
 /// digits, and underscore, so `decision.allowed` is stored as `decision_allowed`.
@@ -65,7 +65,7 @@ pub const FORBIDDEN_COLUMNS: &[&str] = &[
 /// most plausibly acquire by accident while reaching for a token count.
 pub const FORBIDDEN_PREFIXES: &[&str] = &["gen_ai_", "transcript_", "chat_", "credential_"];
 
-/// Whether one column name is refused in an `openobserve` or `broker` projection.
+/// Whether one column name is refused in an `openobserve` projection.
 #[must_use]
 pub fn is_forbidden(column: &str) -> bool {
     let column = column.trim().to_ascii_lowercase();

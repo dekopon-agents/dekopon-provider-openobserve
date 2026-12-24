@@ -286,7 +286,6 @@
     }
   ],
   "commandWords": [
-    "openobserve",
-    "broker"
+    "openobserve"
   ]
 }
