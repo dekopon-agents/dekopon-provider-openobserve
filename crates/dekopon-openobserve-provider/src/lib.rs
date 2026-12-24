@@ -186,7 +186,7 @@ schema!(
 
 impl Provider for OpenObserveProvider {
     const ID: &'static str = "openobserve";
-    const COMMAND_WORDS: &'static [&'static str] = &["openobserve", "broker"];
+    const COMMAND_WORDS: &'static [&'static str] = &["openobserve"];
     const DESCRIPTION: &'static str = "Reads configured OpenObserve telemetry with bounded queries";
     type Args = Commands;
     type Capabilities = (
@@ -571,9 +571,9 @@ mod tests {
             ("openobserve answers", "answers and tool calls"),
             ("openobserve trace", "spans"),
             ("openobserve search", "Your own SQL"),
-            ("broker providers", "loaded"),
-            ("broker usage", "calls"),
-            ("broker denials", "reason"),
+            ("openobserve providers", "loaded"),
+            ("openobserve usage", "calls"),
+            ("openobserve denials", "reason"),
         ] {
             assert!(
                 text.lines()
@@ -591,9 +591,9 @@ mod tests {
             ("sessions", "Usage: openobserve sessions"),
             ("answers", "Usage: openobserve answers"),
             ("search", "Usage: openobserve search"),
-            ("providers", "Usage: broker providers"),
-            ("usage", "Usage: broker usage"),
-            ("denials", "Usage: broker denials"),
+            ("providers", "Usage: openobserve providers"),
+            ("usage", "Usage: openobserve usage"),
+            ("denials", "Usage: openobserve denials"),
         ] {
             for help in ["-h", "--help"] {
                 let stdout = help_text(&[action, help]);
@@ -769,9 +769,33 @@ mod tests {
                     "format":"json", "maxOutputBytes":65536
                 }),
             ),
+            (
+                "openobserve providers --since 1d",
+                "openobserve.broker-providers",
+                json!({
+                    "view":"providers", "sinceSeconds":86400, "format":"json",
+                    "maxOutputBytes":65536
+                }),
+            ),
+            (
+                "openobserve usage --by capability",
+                "openobserve.broker-usage",
+                json!({
+                    "view":"usage", "by":"capability", "limit":20, "format":"json",
+                    "maxOutputBytes":65536
+                }),
+            ),
+            (
+                "openobserve denials",
+                "openobserve.broker-usage",
+                json!({
+                    "view":"denials", "by":"provider", "limit":20, "format":"json",
+                    "maxOutputBytes":65536
+                }),
+            ),
         ] {
             let (word, args) = command.split_once(' ').unwrap();
-            assert!(OpenObserveProvider::COMMAND_WORDS.contains(&word));
+            assert_eq!(OpenObserveProvider::COMMAND_WORDS, [word]);
             let argv = args
                 .split_whitespace()
                 .map(str::to_owned)

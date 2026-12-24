@@ -9,8 +9,8 @@
 //!    (`Span::events: String`). The identical usage numbers are real span attributes on the
 //!    enclosing `prompt.model_turn` span, which fold to ordinary columns, so that is what
 //!    `openobserve stats` reads. `dekopon-brokerd` does wire the logger provider since #217, so
-//!    `broker.decision` / `broker.execution` really are rows in the logs stream and the `broker`
-//!    words read them directly.
+//!    `broker.decision` / `broker.execution` really are rows in the logs stream, and
+//!    `openobserve usage` and `openobserve denials` read them directly.
 //! 2. **The agent id and the token counts are on different spans.** `agent` is on
 //!    `gateway.session`; the usage attributes are on the `prompt.model_turn` spans beneath it. They
 //!    are joined by `trace_id`, which is why `openobserve stats` plans a second statement from the first

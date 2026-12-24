@@ -20,7 +20,7 @@ One trace's spans in order (start_time is in nanoseconds):
 The events column of a trace row holds prompts and answers and can be very large. Name the columns you need, or read part of it with substr(events, 1, 2000).
 If the store refuses the SQL, the error quotes its reason, so fix the query and run it again."#;
 
-/// Both command words share these actions. The broker passes only the action and its arguments.
+/// The broker passes only the action and its arguments, not the command word.
 #[derive(Debug, Parser)]
 #[command(
     name = "openobserve",
@@ -31,14 +31,14 @@ If the store refuses the SQL, the error quotes its reason, so fix the query and 
 {usage-heading} {usage}
 
 Commands (maximum search requests per read):
-  openobserve stats     One agent's sessions, turns and decisions in the last 5m (3)
-  openobserve sessions  One person's finished sessions by time and agent (2)
-  openobserve answers   An agent's answers and tool calls in one conversation (2)
-  openobserve trace     One trace's spans without events or conversation text (1)
-  openobserve search    Your own SQL over traces or logs, up to 7d back (1)
-  broker providers      Providers loaded since the last broker boot (2)
-  broker usage          Broker calls by provider or capability in the last 5m (1)
-  broker denials        Refused calls by capability and reason in the last 5m (1)
+  openobserve stats      One agent's sessions, turns and decisions in the last 5m (3)
+  openobserve sessions   One person's finished sessions by time and agent (2)
+  openobserve answers    An agent's answers and tool calls in one conversation (2)
+  openobserve trace      One trace's spans without events or conversation text (1)
+  openobserve search     Your own SQL over traces or logs, up to 7d back (1)
+  openobserve providers  Providers loaded since the last broker boot (2)
+  openobserve usage      Broker calls by provider or capability in the last 5m (1)
+  openobserve denials    Refused calls by capability and reason in the last 5m (1)
 
 Sessions, answers, trace and providers require --since (1s to 24h); search takes up to 7d.
 Usage and denials cannot group by actor. Add --help to any command for details.
@@ -163,7 +163,6 @@ pub enum Action {
         max_output_bytes: usize,
     },
     /// Loaded providers since the last boot (row read, at most 24h).
-    #[command(override_usage = "broker providers [OPTIONS] --since <SINCE>")]
     Providers {
         /// Look back at most 24h.
         #[arg(long)]
@@ -176,7 +175,6 @@ pub enum Action {
         max_output_bytes: usize,
     },
     /// Calls grouped by provider or capability over a fixed five-minute window.
-    #[command(override_usage = "broker usage [OPTIONS]")]
     Usage {
         /// Grouping key; per-agent grouping is not available.
         #[arg(long, default_value = "provider", value_parser = ["provider", "capability"])]
@@ -192,7 +190,6 @@ pub enum Action {
         max_output_bytes: usize,
     },
     /// Denials grouped by capability and reason over a fixed five-minute window.
-    #[command(override_usage = "broker denials [OPTIONS]")]
     Denials {
         /// At most 50 groups.
         #[arg(long, default_value_t = 20, value_parser = dekopon_provider_sdk::clap::value_parser!(u32).range(1..=50))]

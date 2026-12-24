@@ -7,7 +7,7 @@ const MAX_CELL: usize = 48;
 
 /// Renders one answer as a fixed-width text table.
 ///
-/// Three shapes reach this: an envelope with `rows`, the `broker providers` envelope with
+/// Three shapes reach this: an envelope with `rows`, the `openobserve providers` envelope with
 /// `providers`, and the `openobserve stats` object. The first two become a column table with a footer
 /// line carrying the truncation marker; the third becomes a two-column table of flattened paths,
 /// with the same marker as its last row.

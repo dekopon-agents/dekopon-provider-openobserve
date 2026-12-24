@@ -22,7 +22,7 @@ Then, from a shell session the broker grants:
 
 ```sh
 openobserve stats --agent reviewer --format table
-broker usage --by capability
+openobserve usage --by capability
 openobserve trace --since 1h 0af7651916cd43dd8448eb211c80319c
 ```
 
@@ -39,7 +39,7 @@ pipes into the shell's `jq` with no wrapper because that builtin takes the piped
 **`broker.yaml`** — `maxRequests` per capability, because the plan differs per word. `openobserve stats`
 is three `_search` calls: the agent's sessions, the model turns beneath them joined by `trace_id`,
 then its broker decisions. The first two are `type=traces` and the third is `type=logs`, so they
-cannot collapse into one statement. `broker providers` is two: the last `broker_started` in the
+cannot collapse into one statement. `openobserve providers` is two: the last `broker_started` in the
 window, then everything announced after it.
 
 **`secret-map.yaml`** — a *second* OpenObserve user, created for this and given the read-only role.

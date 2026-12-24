@@ -95,7 +95,7 @@ pub enum Format {
     Table,
 }
 
-/// How `broker usage` groups its rows.
+/// How `openobserve usage` groups its rows.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UsageGrouping {
@@ -297,7 +297,7 @@ pub struct BrokerQuery {
     pub limit: u32,
 }
 
-/// Which fleet view a `broker` word asked for.
+/// Which fleet view a command asked for.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BrokerView {
@@ -330,7 +330,7 @@ pub enum Query {
     PersonSessions(PersonSessionsQuery),
     /// `openobserve answers`.
     ConversationAnswers(ConversationAnswersQuery),
-    /// `broker providers`, `broker usage`, `broker denials`.
+    /// `openobserve providers`, `openobserve usage`, `openobserve denials`.
     Broker(BrokerQuery),
 }
 

@@ -113,7 +113,7 @@ pub fn agent_stats(
     fitted
 }
 
-/// Serializes `broker providers` into #249's shape.
+/// Serializes `openobserve providers` into #249's shape.
 #[must_use]
 pub fn broker_providers(
     booted_at_us: Option<u64>,

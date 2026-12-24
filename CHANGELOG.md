@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Removed
+
+- **Breaking:** the `broker` command. Use `openobserve providers`, `openobserve usage` and `openobserve denials`. Capabilities and grants keep their names.
+
 ## [0.10.0] - 2026-12-23
 
 ### Added
@@ -37,8 +43,6 @@
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-
-## [Unreleased]
 
 ## [0.6.2] - 2026-11-23
 

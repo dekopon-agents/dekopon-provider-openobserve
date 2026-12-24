@@ -46,8 +46,8 @@ quotes up to 1,000 characters of the store's reason so the agent can fix its que
 | `openobserve.agent-stats` | `openobserve stats --agent <ID>` | 3 |
 | `openobserve.person-sessions` | `openobserve sessions --person <PRINCIPAL> --since 1h` | 2 |
 | `openobserve.conversation-answers` | `openobserve answers --conversation <ID> --thread <THREAD> --since 1h` | 2 |
-| `openobserve.broker-providers` | `broker providers --since 1d` | 2 |
-| `openobserve.broker-usage` | `broker usage --by capability`, `broker denials` | 1 |
+| `openobserve.broker-providers` | `openobserve providers --since 1d` | 2 |
+| `openobserve.broker-usage` | `openobserve usage --by capability`, `openobserve denials` | 1 |
 | `openobserve.search` | `openobserve search --since 6h 'SELECT ...'` | 1 |
 
 The first six return explicitly projected fields, not policy IDs, credential names or paths. Of
