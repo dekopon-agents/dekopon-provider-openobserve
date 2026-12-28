@@ -1,7 +1,10 @@
 use dekopon_openobserve_provider::OpenObserveProvider;
 use dekopon_provider_sdk::provider::{Header, Response};
 use dekopon_provider_sdk_testkit::{Harness, HttpScript, Native};
+use serde::Deserialize;
 use serde_json::{Value, json};
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn input() -> Value {
     json!({"traceId":"00000000000000000000000000000001","sinceSeconds":300})
@@ -11,26 +14,21 @@ fn settings(base: &str) -> Value {
     json!({"baseUrl":base,"org":"default","stream":"synthetic"})
 }
 
-fn cassette() -> Value {
-    serde_json::from_str(include_str!("cassettes/search-empty.json")).unwrap()
+fn cassette() -> serde_json::Result<Value> {
+    serde_json::from_str(include_str!("cassettes/search-empty.json"))
 }
 
-fn response() -> Response {
-    let fixture = cassette();
-    Response {
-        status: fixture["response"]["status"]
-            .as_u64()
-            .unwrap()
-            .try_into()
-            .unwrap(),
-        headers: vec![Header::text("content-type", "application/json").unwrap()],
-        body: serde_json::to_vec(&fixture["response"]["body"]["json"]).unwrap(),
-    }
+fn response(fixture: &Value) -> TestResult<Response> {
+    Ok(Response {
+        status: u16::deserialize(&fixture["response"]["status"])?,
+        headers: vec![Header::text("content-type", "application/json")?],
+        body: serde_json::to_vec(&fixture["response"]["body"]["json"])?,
+    })
 }
 
 #[test]
-fn synthetic_cassette_replays_root_and_prefixed_bases() {
-    let fixture = cassette();
+fn synthetic_cassette_replays_root_and_prefixed_bases() -> TestResult {
+    let fixture = cassette()?;
     assert_eq!(fixture["version"], 1);
     for base in [
         "https://fixture.example.test",
@@ -40,7 +38,11 @@ fn synthetic_cassette_replays_root_and_prefixed_bases() {
         let native = Native::<OpenObserveProvider>::new()
             .clock(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_789_084_800))
             .settings(settings(base))
-            .http(HttpScript::new("fixture.example.test", "POST", response()));
+            .http(HttpScript::new(
+                "fixture.example.test",
+                "POST",
+                response(&fixture)?,
+            ));
         let output = native.call("openobserve.trace", &input().to_string());
         assert_eq!(output.status, 0, "{}", output.stderr);
         let requests = native.requests();
@@ -87,6 +89,7 @@ fn synthetic_cassette_replays_root_and_prefixed_bases() {
             json!({"rows":[],"returned":0,"total":0,"truncated":false,"omittedRows":0})
         );
     }
+    Ok(())
 }
 
 #[test]
@@ -142,11 +145,16 @@ fn model_origin_controls_fail_before_http() {
 }
 
 #[test]
-fn a_search_reads_traces_by_default_and_cannot_choose_its_destination() {
+fn a_search_reads_traces_by_default_and_cannot_choose_its_destination() -> TestResult {
+    let fixture = cassette()?;
     let native = Native::<OpenObserveProvider>::new()
         .clock(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_789_084_800))
         .settings(settings("https://fixture.example.test"))
-        .http(HttpScript::new("fixture.example.test", "POST", response()));
+        .http(HttpScript::new(
+            "fixture.example.test",
+            "POST",
+            response(&fixture)?,
+        ));
     let output = native.call(
         "openobserve.search",
         r#"{"sql":"SELECT 1","sinceSeconds":300}"#,
@@ -164,16 +172,18 @@ fn a_search_reads_traces_by_default_and_cannot_choose_its_destination() {
         assert_ne!(output.status, 0, "{key}");
         assert!(native.requests().is_empty());
     }
+    Ok(())
 }
 
 #[test]
-fn real_component_replays_synthetic_response() {
+fn real_component_replays_synthetic_response() -> TestResult {
+    let fixture = cassette()?;
     let component =
         std::env::var_os("DEKOPON_PROVIDER_COMPONENT").expect("fresh component required");
     let run = Harness::<OpenObserveProvider>::get(component).http(HttpScript::new(
         "localhost",
         "POST",
-        response(),
+        response(&fixture)?,
     ));
     let base = format!("{}/openobserve", run.origin().unwrap());
     let output = run
@@ -186,4 +196,5 @@ fn real_component_replays_synthetic_response() {
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
         json!({"rows":[],"returned":0,"total":0,"truncated":false,"omittedRows":0})
     );
+    Ok(())
 }
