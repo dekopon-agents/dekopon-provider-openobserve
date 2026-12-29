@@ -1,20 +1,9 @@
 //! The OpenObserve backend: `plan` and `fold` for every word, and the SQL each one writes.
 //!
-//! Two facts about dekopon's own telemetry shape every statement here, and neither is in #250
-//! because neither was known when it was written. Both are recorded in the README.
-//!
-//! 1. **`accounting.model.turn` is not a queryable column.** `dekopon-gatewayd` wires only the tracer
-//!    provider, so a `tracing` event inside a span becomes an OTLP *span event*, and OpenObserve
-//!    serializes a span's events into one `events` **string** column
-//!    (`Span::events: String`). The identical usage numbers are real span attributes on the
-//!    enclosing `prompt.model_turn` span, which fold to ordinary columns, so that is what
-//!    `openobserve stats` reads. `dekopon-brokerd` does wire the logger provider since #217, so
-//!    `broker.decision` / `broker.execution` really are rows in the logs stream, and
-//!    `openobserve usage` and `openobserve denials` read them directly.
-//! 2. **The agent id and the token counts are on different spans.** `agent` is on
-//!    `gateway.session`; the usage attributes are on the `prompt.model_turn` spans beneath it. They
-//!    are joined by `trace_id`, which is why `openobserve stats` plans a second statement from the first
-//!    answer rather than emitting both at once.
+//! `openobserve stats` finds the agent on `gateway.session`, then uses those trace ids to read
+//! turn durations from `prompt.model_turn` and usage from each `model.complete` attempt.
+//! Neither requires reading the conversation in the span's `events` string.
+//! Broker decisions and executions are rows in the logs stream.
 
 use dekopon_otel_query_core::backend::Backend;
 use dekopon_otel_query_core::fit::fit_rows;
@@ -33,8 +22,10 @@ use crate::wire;
 
 /// The span an agent's identity is on.
 const SESSION_SPAN: &str = "gateway.session";
-/// The span a model turn's usage is on.
+/// One turn, including any retries.
 const TURN_SPAN: &str = "prompt.model_turn";
+/// One model call, with usage when reported.
+const CALL_SPAN: &str = "model.complete";
 /// The span event a turn's answer and tool calls are in.
 const ANSWER_EVENT: &str = "agent.model.answer";
 /// How that event begins inside the `events` string.
@@ -490,26 +481,22 @@ fn answers_sql(stream: &str, messages: &[Message]) -> String {
     )
 }
 
-/// The turn aggregate, computed in the store rather than folded over rows.
-///
-/// `count` and the `sum`s are exact over every matching turn, not over a page of them, which is the
-/// property a token total needs to be worth reading. `approx_percentile_cont` is DataFusion's, and
-/// OpenObserve's own service-graph queries use it, so it is a function the deployed store has. The
-/// `duration` column is a span's microseconds; the output shape is milliseconds, and the division
-/// happens in the fold.
+/// Aggregate both span kinds in one row. A retry adds a call but no turn. Leave non-turn
+/// durations null so they cannot move either percentile. The fold converts µs to ms.
 fn turns_sql(stream: &str, traces: &[String]) -> String {
     let ids: Vec<String> = traces.iter().map(|id| quote_literal(id)).collect();
+    let turn = quote_literal(TURN_SPAN);
+    let call = quote_literal(CALL_SPAN);
     format!(
-        "SELECT count(*) AS turns, \
-         sum(TRY_CAST(usage_input_tokens AS BIGINT)) AS input_tokens, \
-         sum(TRY_CAST(usage_cached_input_tokens AS BIGINT)) AS cached_input_tokens, \
-         sum(TRY_CAST(usage_output_tokens AS BIGINT)) AS output_tokens, \
-         sum(TRY_CAST(usage_reasoning_output_tokens AS BIGINT)) AS reasoning_output_tokens, \
-         sum(TRY_CAST(usage_total_tokens AS BIGINT)) AS total_tokens, \
-         approx_percentile_cont(duration, 0.5) AS p50, \
-         approx_percentile_cont(duration, 0.95) AS p95 \
-         FROM \"{stream}\" WHERE operation_name = {} AND trace_id IN ({}) LIMIT 1",
-        quote_literal(TURN_SPAN),
+        "SELECT count(CASE WHEN operation_name = {turn} THEN 1 END) AS turns, \
+         sum(CASE WHEN operation_name = {call} THEN TRY_CAST(gen_ai_usage_input_tokens AS BIGINT) END) AS input_tokens, \
+         sum(CASE WHEN operation_name = {call} THEN TRY_CAST(gen_ai_usage_cache_read_input_tokens AS BIGINT) END) AS cached_input_tokens, \
+         sum(CASE WHEN operation_name = {call} THEN TRY_CAST(gen_ai_usage_output_tokens AS BIGINT) END) AS output_tokens, \
+         sum(CASE WHEN operation_name = {call} THEN TRY_CAST(gen_ai_usage_reasoning_output_tokens AS BIGINT) END) AS reasoning_output_tokens, \
+         sum(CASE WHEN operation_name = {call} THEN TRY_CAST(usage_total_tokens AS BIGINT) END) AS total_tokens, \
+         approx_percentile_cont(CASE WHEN operation_name = {turn} THEN duration END, 0.5) AS p50, \
+         approx_percentile_cont(CASE WHEN operation_name = {turn} THEN duration END, 0.95) AS p95 \
+         FROM \"{stream}\" WHERE operation_name IN ({turn}, {call}) AND trace_id IN ({}) LIMIT 1",
         ids.join(", ")
     )
 }
@@ -829,10 +816,10 @@ pub(crate) fn planned_columns() -> Vec<&'static str> {
         "end_time",
         "duration",
         "agent",
-        "usage_input_tokens",
-        "usage_cached_input_tokens",
-        "usage_output_tokens",
-        "usage_reasoning_output_tokens",
+        "gen_ai_usage_input_tokens",
+        "gen_ai_usage_cache_read_input_tokens",
+        "gen_ai_usage_output_tokens",
+        "gen_ai_usage_reasoning_output_tokens",
         "usage_total_tokens",
         "capability_id",
         "decision_allowed",
@@ -888,24 +875,33 @@ mod tests {
             finished_sessions_sql("dekopon", &["0af7651916cd43dd8448eb211c80319c".to_owned()]),
             conversation_sessions_sql("dekopon", "c0example", "1700000000.000100"),
         ];
+        let columns = planned_columns();
         for statement in &statements {
             assert!(
                 !statement.contains('*') || statement.contains("count(*)"),
                 "{statement}"
             );
             assert!(!statement.contains("events"), "{statement}");
-            assert!(!statement.contains("gen_ai"), "{statement}");
+            for word in words(&statement.to_ascii_lowercase()) {
+                if word.starts_with("gen_ai_") {
+                    assert!(
+                        columns.contains(&word) && !is_forbidden(word),
+                        "{statement}"
+                    );
+                }
+            }
             assert!(!statement.contains("path"), "{statement}");
             assert!(statement.starts_with("SELECT "), "{statement}");
             assert!(!statement.contains(';'), "{statement}");
         }
     }
 
+    fn words(statement: &str) -> impl Iterator<Item = &str> {
+        statement.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+    }
+
     fn forbidden(statement: &str) -> Vec<&str> {
-        statement
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .filter(|word| is_forbidden(word))
-            .collect()
+        words(statement).filter(|word| is_forbidden(word)).collect()
     }
 
     /// `openobserve answers` reads `events` through the cut and in no other way, and compares the
@@ -1007,46 +1003,42 @@ mod tests {
             ],
         );
         assert!(
-            statement.contains(
-                "trace_id IN ('0af7651916cd43dd8448eb211c80319c', '1bf7651916cd43dd8448eb211c80319d')"
+            statement.ends_with(
+                "FROM \"dekopon\" WHERE operation_name IN ('prompt.model_turn', 'model.complete') \
+                 AND trace_id IN ('0af7651916cd43dd8448eb211c80319c', '1bf7651916cd43dd8448eb211c80319d') LIMIT 1"
             ),
-            "{statement}"
-        );
-        assert!(
-            statement.contains("operation_name = 'prompt.model_turn'"),
-            "{statement}"
-        );
-        assert!(
-            statement.contains("approx_percentile_cont(duration, 0.95)"),
             "{statement}"
         );
     }
 
     #[test]
-    fn every_turn_usage_sum_accepts_strings_without_changing_the_aggregate() {
-        let statement = turns_sql(
-            "dekopon",
-            &[
-                "00000000000000000000000000000001".into(),
-                "00000000000000000000000000000002".into(),
-            ],
-        );
-        for alias in [
-            "input_tokens",
-            "cached_input_tokens",
-            "output_tokens",
-            "reasoning_output_tokens",
-            "total_tokens",
+    fn stats_count_and_time_turns_but_sum_each_model_attempt() {
+        let statement = turns_sql("dekopon", &["00000000000000000000000000000001".into()]);
+        let turn = "CASE WHEN operation_name = 'prompt.model_turn' THEN";
+        assert!(statement.contains(&format!("count({turn} 1 END) AS turns")));
+        for (fraction, alias) in [("0.5", "p50"), ("0.95", "p95")] {
+            assert!(statement.contains(&format!(
+                "approx_percentile_cont({turn} duration END, {fraction}) AS {alias}"
+            )));
+        }
+        for (column, alias) in [
+            ("gen_ai_usage_input_tokens", "input_tokens"),
+            (
+                "gen_ai_usage_cache_read_input_tokens",
+                "cached_input_tokens",
+            ),
+            ("gen_ai_usage_output_tokens", "output_tokens"),
+            (
+                "gen_ai_usage_reasoning_output_tokens",
+                "reasoning_output_tokens",
+            ),
+            ("usage_total_tokens", "total_tokens"),
         ] {
             assert!(statement.contains(&format!(
-                "sum(TRY_CAST(usage_{alias} AS BIGINT)) AS {alias}"
+                "sum(CASE WHEN operation_name = 'model.complete' THEN TRY_CAST({column} AS BIGINT) END) AS {alias}"
             )));
         }
         assert_eq!(statement.matches("sum(").count(), 5);
-        assert!(statement.starts_with("SELECT count(*) AS turns, "));
-        assert!(statement.contains("approx_percentile_cont(duration, 0.5) AS p50"));
-        assert!(statement.contains("approx_percentile_cont(duration, 0.95) AS p95"));
-        assert!(statement.ends_with("FROM \"dekopon\" WHERE operation_name = 'prompt.model_turn' AND trace_id IN ('00000000000000000000000000000001', '00000000000000000000000000000002') LIMIT 1"));
     }
 
     /// 50 trace ids is the fan-in ceiling; the statement fits inside 16 KiB.

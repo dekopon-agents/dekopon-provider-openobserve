@@ -689,7 +689,7 @@ mod tests {
         for (body, reason) in [
             (
                 include_str!("../tests/fixtures/search-400-absent-column.json"),
-                "unknown field 'usage_nonexistent_tokens'; the store suggests: usage_output_tokens",
+                "unknown field 'usage_nonexistent_tokens'; the store suggests: usage_total_tokens",
             ),
             (
                 include_str!("../tests/fixtures/search-400-sql-error.json"),
@@ -1627,6 +1627,33 @@ mod tests {
         assert_eq!(answer["turns"]["count"], 41);
         assert!(answer["turns"]["succeeded"].is_null());
         assert!(answer["turns"]["failed"].is_null());
+    }
+
+    #[test]
+    fn stats_include_a_retry_without_counting_an_extra_turn() {
+        let sessions = r#"{"hits":[{"trace_id":"00000000000000000000000000000001"}],"total":1}"#;
+        // Two turns (100 and 300 ms). The second's first attempt failed without usage.
+        let turns = r#"{"hits":[{"turns":2,"p50":200000.0,"p95":300000.0,
+            "input_tokens":140,"cached_input_tokens":25,"output_tokens":30,
+            "reasoning_output_tokens":7,"total_tokens":170}],"total":1}"#;
+        let (answer, bodies) = capture(
+            "agent-stats",
+            json!({"agent":"test"}),
+            &[sessions, turns, r#"{"hits":[],"total":0}"#],
+        );
+        assert_eq!(bodies.len(), 3);
+        let sql = bodies[1]["query"]["sql"].as_str().unwrap();
+        assert!(sql.contains("operation_name = 'model.complete'"), "{sql}");
+        let answer = answer.unwrap();
+        assert_eq!(answer["turns"]["count"], 2);
+        assert_eq!(answer["turns"]["durationMs"], json!({"p50":200,"p95":300}));
+        assert_eq!(
+            answer["tokens"],
+            json!({
+                "input": 60 + 80, "cachedInput": 10 + 15, "output": 12 + 18,
+                "reasoningOutput": 3 + 4, "total": 72 + 98
+            })
+        );
     }
 
     #[test]

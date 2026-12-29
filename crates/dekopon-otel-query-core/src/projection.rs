@@ -69,6 +69,16 @@ pub const FORBIDDEN_PREFIXES: &[&str] = &["gen_ai_", "transcript_", "chat_", "cr
 #[must_use]
 pub fn is_forbidden(column: &str) -> bool {
     let column = column.trim().to_ascii_lowercase();
+    // Only these four counters are safe to project from the GenAI family.
+    if matches!(
+        column.as_str(),
+        "gen_ai_usage_input_tokens"
+            | "gen_ai_usage_cache_read_input_tokens"
+            | "gen_ai_usage_output_tokens"
+            | "gen_ai_usage_reasoning_output_tokens"
+    ) {
+        return false;
+    }
     FORBIDDEN_COLUMNS.contains(&column.as_str())
         || FORBIDDEN_PREFIXES
             .iter()
@@ -97,6 +107,8 @@ mod tests {
             "  prompt  ",
             "gen_ai_input_messages",
             "gen_ai_output_messages",
+            "gen_ai_usage_note",
+            "gen_ai_usage_input_tokens_extra",
             "policy_digest",
             "credential",
             "secret_sink",
@@ -129,10 +141,10 @@ mod tests {
             "decision_reason",
             "outcome",
             "duration_ms",
-            "usage_input_tokens",
-            "usage_cached_input_tokens",
-            "usage_output_tokens",
-            "usage_reasoning_output_tokens",
+            "gen_ai_usage_input_tokens",
+            "gen_ai_usage_cache_read_input_tokens",
+            "gen_ai_usage_output_tokens",
+            "gen_ai_usage_reasoning_output_tokens",
             "usage_total_tokens",
             "model_turn",
             "conversation_turns",

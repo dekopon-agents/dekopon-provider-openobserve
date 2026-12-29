@@ -3,7 +3,7 @@
 //! #250 specifies `fn plan(Word, Window) -> Vec<HttpRequest>` and `fn fold(Word, Vec<HttpResponse>)
 //! -> Output`. [`Backend::plan`] here takes the answers so far as well, and returns at most one
 //! request. The reason is a fact about dekopon's own telemetry rather than a preference: an agent's
-//! identity is on the `gateway.session` span and its token counts are on the `prompt.model_turn`
+//! identity is on the `gateway.session` span and its token counts are on the `model.complete`
 //! spans beneath it, so the second statement's `trace_id IN (…)` is not knowable until the first
 //! answer is in hand. A flat `Vec<HttpRequest>` cannot express that, and a subquery would bet the
 //! word on which DataFusion features the deployed store exposes.
