@@ -1,60 +1,72 @@
-# agent-telemetry
+# Read a local OpenObserve trace
 
-One broker, one operator, one OpenObserve store. Everything an owner has to write to let a model
-read its own telemetry, in three files.
+This example runs one broker and two console agents under your Unix account. It was tested
+with `dekopon-brokerd` and `dekopon-console` 0.237.0 and 0.183.0.
 
-```
-broker.yaml                 constraint sets, provider set, identities
-secret-map.yaml.example     the DRN-bound read-only OpenObserve user
-policies.cedar              who may read which slice
-```
+Use a local OpenObserve at `http://127.0.0.1:5080` with a `dekopon` trace stream in the
+`default` organization. Send at least one trace there first so the stream exists. Use a
+dedicated search account, separate from ingestion, with read-only access where available.
 
-Run it:
+## Start the broker
 
-```sh
-cp secret-map.yaml.example secret-map.yaml
-chmod 600 secret-map.yaml broker.yaml policies.cedar
-(cd ../.. && ../provider-workflows/build.sh)          # produces ../../openobserve-provider.wasm
-dekopon-brokerd --config broker.yaml
-```
-
-Then, from a shell session the broker grants:
+Start at the repository root with both Dekopon binaries, Rust with the
+`wasm32-unknown-unknown` target and `wasm-tools` on your path. Build the component,
+put the runtime files in a private directory and map the console to your UID.
 
 ```sh
-openobserve stats --agent reviewer --format table
-openobserve usage --by capability
-openobserve trace --since 1h 0af7651916cd43dd8448eb211c80319c
+cargo build --locked --release --target wasm32-unknown-unknown -p dekopon-openobserve-provider
+run=$(mktemp -d /tmp/telemetry.XXXXXXXX)
+wasm-tools component new target/wasm32-unknown-unknown/release/dekopon_openobserve_provider.wasm \
+  -o "$run/openobserve-provider.wasm"
+example=examples/agent-telemetry
+cp "$example/agents.yaml" "$example/policies.cedar" "$run/"
+sed "s/uid: 1000/uid: $(id -u)/" "$example/broker.yaml" > "$run/broker.yaml"
+sed "s|/path/to|$run|" "$example/secret-map.yaml.example" > "$run/secret-map.yaml"
+cd "$run" || exit
+pwd
 ```
 
-`http://` works here because the endpoint is loopback (`127.0.0.1:5080`) and each constraint set
-sets `allowPlaintextLoopback: true`. The native HTTP host refuses plaintext to any non-loopback
-destination, so for a store on another host put TLS on its `/openobserve` ingress and use an
-`https://` `baseUrl`; the repository README's **Plaintext** section is the whole story.
+In this directory, replace `reader@example.com` in `secret-map.yaml` with the search account's
+email. As the broker owner, create `reader-password` here with just its password (at least
+16 bytes, no trailing newline). A made-up password works for the check alone.
 
-`--format table` renders the same answer as a fixed-width text table. The default is JSON, which
-pipes into the shell's `jq` with no wrapper because that builtin takes the piped command's value.
+```sh
+chmod 600 reader-password broker.yaml secret-map.yaml agents.yaml policies.cedar openobserve-provider.wasm
+dekopon-brokerd check --materialized broker.yaml &&
+  dekopon-brokerd --config broker.yaml
+```
 
-## What each file is load-bearing for
+## Read a trace
 
-**`broker.yaml`** — `maxRequests` per capability, because the plan differs per word. `openobserve stats`
-is three `_search` calls: the agent's sessions, the model turns beneath them joined by `trace_id`,
-then its broker decisions. The first two are `type=traces` and the third is `type=logs`, so they
-cannot collapse into one statement. `openobserve providers` is two: the last `broker_started` in the
-window, then everything announced after it.
+In a second terminal, change to the directory printed above. Use a trace ID from the last
+hour, or keep the sample ID to check for a successful JSON response with an empty `rows` list.
 
-**`secret-map.yaml`** — a *second* OpenObserve user, created for this and given the read-only role.
-The ingest token is a different user and never leaves `OTEL_EXPORTER_OTLP_HEADERS`. One binding per
-capability id, each pinned to `POST` on `segmentPrefix /openobserve/api/default/_search` with
-`allowQuery: true` — the `?type=traces|logs` is a query, and it is how the store picks a stream.
-`maxInjections` may not exceed the constraint set's `maxRequests`.
+```sh
+dekopon-console run --config agents.yaml --socket "$PWD/broker.sock" \
+  --subject drn:fauxlack:user:example:operator --agent telemetry-operator \
+  'openobserve trace --since 1h 0af7651916cd43dd8448eb211c80319c'
+```
 
-**`policies.cedar`** — `openobserve.search` to the operator's own agent and nobody else, because it
-reads every conversation in the store. Everything else returns a projection with no conversation
-text, no principal, no policy id, no credential name, and no path.
+Stop the broker with Ctrl-C and remove the temporary directory, including the password,
+when finished.
 
-The one dishonest-looking statement is the last, and the comment above it says why: 0.1.0 takes
-`--agent <id>` as a flag, Cedar decides on `context.agent`, and it cannot compare provider input
-against context. An agent holding `openobserve.agent-stats` can name any agent. That is fine in a
-single-operator deployment and wrong in a fleet with tenants; until dekopon grows the
-`dekopon:meta/caller@0.1.0` import (#248), a multi-tenant deployment grants this id to the
-operator's agent alone and treats it as a fleet read.
+## What the agents can read
+
+The broker maps the example subject to `operator`. Any process under the mapped UID can
+act as that operator. [The policy](policies.cedar) lets the operator use both
+[console agents](agents.yaml).
+
+- Only `telemetry-operator` gets `openobserve.search`. Its SQL can read every stream the
+  account can access, including prompts and answers. This agent can also fetch traces,
+  inspect usage and list providers.
+- `reviewer` gets only `openobserve.agent-stats`. Cedar checks the calling agent, so the
+  reviewer can name any agent with `--agent`. Grant this only where sharing stats is acceptable.
+
+[The broker](broker.yaml) sets shared HTTP limits and overrides them per capability.
+Stats can take three searches for sessions, turns and decisions. `openobserve providers`
+can take two, one for the broker's last start and one for the providers loaded around it.
+[The secret map](secret-map.yaml.example) matches those request counts and limits Basic
+authentication to the loopback search endpoint, including its trace or log query string.
+
+The broker enforces the host-wide `hostLimits.maxOutputBytes` default of 1 MiB, and the
+plugin fits results to 64 KiB unless the caller asks for more with `--max-output-bytes`.

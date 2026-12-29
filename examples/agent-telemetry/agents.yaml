@@ -1,0 +1,15 @@
+apiVersion: dekopon.dev/v1alpha1
+kind: Agent
+metadata:
+  name: telemetry-operator
+spec:
+  description: Inspect traces and broker activity or search the store.
+status: Ready
+---
+apiVersion: dekopon.dev/v1alpha1
+kind: Agent
+metadata:
+  name: reviewer
+spec:
+  description: Read agent statistics.
+status: Ready
