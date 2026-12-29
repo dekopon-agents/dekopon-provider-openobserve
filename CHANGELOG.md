@@ -1,6 +1,16 @@
 # Changelog
 
-## [Unreleased]
+## [0.13.0] - 2026-12-29
+
+- Fix openobserve stats token totals across model retries (#45)
+
+## [0.12.0] - 2026-12-28
+
+- Propagate OpenObserve cassette setup errors to replay tests (#44)
+
+## [0.11.0] - 2026-12-26
+
+- Release from main, without a pull request (#43)
 
 ### Removed
 
@@ -43,6 +53,8 @@
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
 
 ## [0.6.2] - 2026-11-23
 
