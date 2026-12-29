@@ -38,6 +38,11 @@ organization and stream before making a request and refuses any caller-supplied 
 host messages. Upstream error bodies are not shown to the model, except that `openobserve.search`
 quotes up to 1,000 characters of the store's reason so the agent can fix its query.
 
+For `openobserve stats`, use Dekopon revision `4cf95c5a0` (after 0.132.0) or later.
+It records turn durations on `prompt.model_turn` and token counts on `model.complete`
+using the OpenTelemetry GenAI usage names and `usage.total_tokens`. Each attempt contributes
+the usage it reports, including retries. Cached input counts cache reads only.
+
 ## Capabilities and commands
 
 | Capability | Command | Maximum `_search` calls |
