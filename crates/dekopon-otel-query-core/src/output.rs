@@ -1,13 +1,3 @@
-//! The output shapes, which #250 makes a contract rather than an implementation detail.
-//!
-//! "The `agent`/`broker` output shapes in this issue are the contract every backend must produce
-//! byte-for-byte in schema; the core crate owns the serializers." So they are built here, from
-//! numbers a backend folded, and a backend that computed them differently still emits the same
-//! keys in the same nesting.
-//!
-//! Every key is camelCase, matching the input wire and matching what the shell's flag rewriting
-//! produces, so a `jq '.turns.durationMs.p95'` written against one backend works against the next.
-
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
@@ -25,54 +15,37 @@ pub fn format(value: Value, format: Format, max_bytes: usize) -> Value {
     }
 }
 
-/// Latency, as the two percentiles a model actually reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Latency {
-    /// The median, in whole milliseconds.
     pub p50: u64,
-    /// The 95th percentile, in whole milliseconds.
     pub p95: u64,
 }
 
-/// Token totals by kind, summed over the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Tokens {
-    /// Prompt tokens billed.
     pub input: u64,
-    /// Prompt tokens served from the provider's cache.
     pub cached_input: u64,
-    /// Completion tokens.
     pub output: u64,
-    /// Reasoning tokens, where the model reports them separately.
     pub reasoning_output: u64,
-    /// Whatever the provider called the total.
+    // Whatever the provider called the total.
     pub total: u64,
 }
 
-/// Everything `openobserve stats` folded, before it is fitted and serialized.
 #[derive(Clone, Debug, Default)]
 pub struct AgentStats {
-    /// Model turns seen in the window.
     pub turns: u64,
-    /// Turns whose `outcome` was `succeeded`; `None` because the outcome is never read.
+    // Always `None`: dekopon records a turn's outcome only inside `events`, which this read never
+    // opens, and the span's status is `Unset` for a success and most failures alike.
     pub succeeded: Option<u64>,
-    /// Turns whose `outcome` was anything else; `None` for the same reason.
     pub failed: Option<u64>,
-    /// Turn latency.
     pub latency: Latency,
-    /// Token totals.
     pub tokens: Tokens,
-    /// Sessions folded, and whether the store had more than the fold took.
     pub sessions: u64,
-    /// Capability calls by id.
     pub capabilities: BTreeMap<String, u64>,
-    /// Denials by reason.
     pub denials: BTreeMap<String, u64>,
-    /// Whether anything was left out of the fold.
     pub truncated: bool,
 }
 
-/// Serializes `openobserve stats` into #250's shape and fits it under `max_output_bytes`.
 #[must_use]
 pub fn agent_stats(
     agent: &str,
@@ -113,7 +86,6 @@ pub fn agent_stats(
     fitted
 }
 
-/// Serializes `openobserve providers` into #249's shape.
 #[must_use]
 pub fn broker_providers(
     booted_at_us: Option<u64>,
@@ -127,7 +99,6 @@ pub fn broker_providers(
     })
 }
 
-/// A `{name: count}` object with a stable key order.
 #[must_use]
 pub fn counts(entries: &BTreeMap<String, u64>) -> Value {
     let mut object = Map::new();
@@ -137,13 +108,6 @@ pub fn counts(entries: &BTreeMap<String, u64>) -> Value {
     Value::Object(object)
 }
 
-/// The nearest-rank percentile of a sorted slice, which is what a fold over rows can honestly
-/// claim.
-///
-/// Nearest-rank rather than interpolated: the inputs are whole milliseconds out of the store, an
-/// interpolated p95 of whole milliseconds is a number no record contains, and #250's shape says
-/// `durationMs`. Returns 0 for an empty slice, because "no turns" has no latency and inventing one
-/// would be worse than a zero a reader can see next to `"count": 0`.
 #[must_use]
 pub fn percentile(sorted: &[u64], quantile: f64) -> u64 {
     if sorted.is_empty() {
@@ -161,7 +125,6 @@ mod tests {
     use crate::query::Format;
     use crate::window::Window;
 
-    /// Both formats carry the same truncation marker, which is the one thing neither may drop.
     #[test]
     fn both_formats_carry_the_truncation_marker() {
         let envelope = serde_json::json!({
@@ -187,7 +150,6 @@ mod tests {
         Window::ending_at(1_789_000_000_000_000, 86_400)
     }
 
-    /// The shape is the contract, so it is asserted key by key against #250.
     #[test]
     fn agent_stats_matches_the_documented_shape() {
         let mut capabilities = BTreeMap::new();
@@ -256,7 +218,6 @@ mod tests {
         }
     }
 
-    /// A fold that dropped sessions says so even when the serialized object fit comfortably.
     #[test]
     fn a_truncated_fold_is_reported_even_when_the_object_fits() {
         let value = agent_stats(

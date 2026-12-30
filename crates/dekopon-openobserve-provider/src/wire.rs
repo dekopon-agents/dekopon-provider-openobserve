@@ -1,21 +1,8 @@
-//! The OpenObserve `_search` wire: one POST, one JSON envelope, one `hits` array.
-//!
-//! `POST <base>/api/<org>/_search?type=traces|logs` with
-//! `{"query":{"sql":…,"start_time":<µs>,"end_time":<µs>,"from":0,"size":N}}`. That is the shape
-//! dekopon's own `examples/otel-traces/smoke-test.sh` has used since the telemetry stack landed, so
-//! it is a shape with a working witness rather than one read off a docs page.
-//!
-//! No `authorization` header is ever set here. The credential is a DRN-bound Basic header injected
-//! inside the broker's native HTTP engine, for destinations inside its binding, where no guest can
-//! observe it — and the host rejects an `authorization` header from a guest by construction rather
-//! than overwriting it.
-
 use dekopon_otel_query_core::query::{QueryError, Scope, Signal};
 use dekopon_otel_query_core::window::Window;
 use dekopon_provider_sdk::provider::{Header, Request, Response, method};
 use serde_json::Value;
 
-/// Builds one `_search` request.
 pub(crate) fn search(
     scope: &Scope,
     signal: Signal,
@@ -55,7 +42,6 @@ pub(crate) fn search(
     Ok(request)
 }
 
-/// Reads `hits` and `total` out of one answer, or classifies the refusal.
 pub(crate) fn hits(response: &Response) -> Result<(Vec<Value>, u64), QueryError> {
     if response.status != 200 {
         return Err(QueryError::upstream(describe_failure(response)));
@@ -78,13 +64,10 @@ pub(crate) fn hits(response: &Response) -> Result<(Vec<Value>, u64), QueryError>
     Ok((rows, total))
 }
 
-/// The most characters of the store's own refusal that reach the agent.
 const MAX_QUOTED_REFUSAL: usize = 1_000;
 
-/// Reads a caller-written statement's answer; the flag says the store left something out.
-///
-/// The caller can only repair its own SQL from the store's reason, so this quotes it. [`hits`]
-/// never does: there the statement is this provider's and the reason would help nobody.
+// The caller can repair its own SQL only from the store's reason, so quote it here; [`hits`] never
+// does.
 pub(crate) fn searched(response: &Response) -> Result<(Vec<Value>, bool), QueryError> {
     let body = serde_json::from_slice::<Value>(&response.body).unwrap_or(Value::Null);
     if matches!(response.status, 400 | 404 | 500)
@@ -164,8 +147,8 @@ impl StatementRefusal {
     }
 }
 
-/// The upstream's body can repeat configured destinations or generated SQL, so outside
-/// [`searched`] only the status and fixed provider-authored hints reach the agent.
+// The store's body can repeat configured addresses or generated SQL, so outside [`searched`] only
+// the status and a fixed hint reach the agent.
 fn describe_failure(response: &Response) -> String {
     let hint = match response.status {
         401 | 403 => " (the injected credential was refused; check the OpenObserve user's role)",
@@ -197,7 +180,6 @@ mod tests {
         }
     }
 
-    /// The URL, the method, the headers, and the microsecond arithmetic, asserted exactly.
     #[test]
     fn one_search_is_one_post_with_the_window_in_microseconds() {
         let window = Window::ending_at(1_789_000_000_000_000, 3_600);
@@ -215,7 +197,6 @@ mod tests {
         assert_eq!(body["query"]["size"], 100);
     }
 
-    /// The guest never sets `authorization`; the broker injects it where no guest can see it.
     #[test]
     fn the_guest_never_sets_an_authorization_header() {
         let request = search(
@@ -247,7 +228,6 @@ mod tests {
         assert_eq!(total, 0);
     }
 
-    /// A refusal says the status and a fixed hint but never repeats the store's body.
     #[test]
     fn a_refusal_names_the_status_and_the_thing_to_fix() {
         let unauthorized = Response {
@@ -272,7 +252,6 @@ mod tests {
         assert!(!error.message().contains("parser error"), "{error}");
     }
 
-    /// A store error body cannot write to the model's context.
     #[test]
     fn an_upstream_message_is_quoted_to_a_ceiling() {
         let body = serde_json::json!({"message": "x".repeat(10_000)});

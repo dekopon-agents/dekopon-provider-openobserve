@@ -1,4 +1,3 @@
-//! Read-only OpenObserve telemetry through the typed Dekopon provider SDK.
 use std::fmt;
 use std::io::Write;
 
@@ -21,26 +20,17 @@ mod backend;
 mod manifest;
 mod wire;
 
-/// The OpenObserve provider.
 pub struct OpenObserveProvider;
-/// One projected trace read.
 pub struct Trace;
-/// One fixed-window agent aggregate.
 pub struct AgentStats;
-/// One person's finished sessions.
 pub struct PersonSessions;
-/// One conversation's final answers and tool calls.
 pub struct ConversationAnswers;
-/// One caller-written SQL query.
 pub struct Search;
-/// One broker boot and provider row read.
 pub struct BrokerProviders;
-/// One fixed-window broker aggregate.
 pub struct BrokerUsage;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-/// Owner-only connection parameters, loaded after authorization.
 pub struct OwnerSettings {
     base_url: Base,
     org: String,
@@ -49,7 +39,6 @@ pub struct OwnerSettings {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-/// A projected trace, without caller-controlled destination or SQL.
 pub struct TraceInput {
     trace_id: String,
     since_seconds: u64,
@@ -62,7 +51,6 @@ pub struct TraceInput {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-/// One agent, over an immutable five-minute window.
 pub struct AgentInput {
     agent: String,
     #[serde(default)]
@@ -72,7 +60,6 @@ pub struct AgentInput {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-/// One person, and how long ago their sessions may have ended.
 pub struct PersonSessionsInput {
     person: String,
     since_seconds: u64,
@@ -83,7 +70,6 @@ pub struct PersonSessionsInput {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-/// One conversation, and how long ago its messages may have been finished.
 pub struct ConversationAnswersInput {
     conversation: String,
     #[serde(default)]
@@ -96,7 +82,6 @@ pub struct ConversationAnswersInput {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-/// The caller's own SQL, without a caller-controlled destination.
 pub struct SearchInput {
     sql: String,
     #[serde(default = "default_signal")]
@@ -111,7 +96,6 @@ pub struct SearchInput {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-/// Provider rows, bounded to 24 hours.
 pub struct ProvidersInput {
     since_seconds: u64,
     view: BrokerView,
@@ -122,7 +106,6 @@ pub struct ProvidersInput {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-/// Usage or denials in a fixed five-minute slice.
 pub struct UsageInput {
     view: BrokerView,
     #[serde(default)]
@@ -147,7 +130,6 @@ fn default_output() -> usize {
     65_536
 }
 
-// Schema and deserializer are kept together: both are closed and validate the same wire keys.
 macro_rules! schema {
     ($input:ty, $name:literal, $value:expr) => {
         impl JsonSchema for $input {
@@ -222,7 +204,6 @@ where
     Ok(Proposal::to::<C>(input))
 }
 
-/// Sanitized provider failure; no owner setting is displayed, and only `search` quotes the store.
 #[derive(Debug)]
 pub struct ProviderError {
     code: &'static str,
@@ -837,11 +818,9 @@ mod tests {
                 vec!["sessions", "--person", "alice", "--since", "24h"],
                 "openobserve.person-sessions",
                 201,
-                // Six hours before the lookback, to find a session that straddles its start.
                 108_000,
             ),
             (
-                // A group's id may be a negative number.
                 vec!["answers", "--conversation", "-100200", "--since", "24h"],
                 "openobserve.conversation-answers",
                 201,
@@ -963,8 +942,8 @@ mod tests {
         }
     }
 
-    /// One row holding the columns the statement selects, or `None` when it names one that was never
-    /// ingested, which OpenObserve refuses.
+    // One row holding the columns the statement selects, or `None` when it names one that was never
+    // ingested, which OpenObserve refuses.
     fn select(sql: &str, row: &Value) -> Option<Value> {
         let (columns, _) = sql.strip_prefix("SELECT ")?.split_once(" FROM ")?;
         columns
@@ -974,7 +953,6 @@ mod tests {
             .map(Value::Object)
     }
 
-    /// A `gateway.session` span's columns, under the names dekopon's own spans are stored with.
     fn session_span(trace: u32, channel: &str, thread: &str, started: u64, ended: u64) -> Value {
         json!({
             "trace_id": format!("{trace:032x}"),
@@ -1001,7 +979,6 @@ mod tests {
         }
     }
 
-    /// One session in the two-person store, and when it started and ended, in seconds before `NOW`.
     struct Recorded {
         trace: u32,
         person: Option<&'static str>,
@@ -1011,10 +988,8 @@ mod tests {
         ended: u64,
     }
 
-    /// A store that holds `sessions` and answers the two statements `openobserve sessions` writes.
-    ///
-    /// It applies the search window the way OpenObserve does, to when a record was made and when a
-    /// span started, and answers spans in recorded order.
+    // OpenObserve filters spans by start time, so leave filtering by session end time to the
+    // provider.
     fn person_store(sessions: &[Recorded], calls: &mut Vec<Value>, request: &Request) -> Response {
         let body: Value = serde_json::from_slice(&request.body).unwrap();
         let sql = body["query"]["sql"].as_str().unwrap().to_owned();
@@ -1062,7 +1037,6 @@ mod tests {
             started,
             ended,
         };
-        // A direct chat, and one thread each in a channel the two people share.
         let direct = ("15550100", "");
         let alices = ("room", "1700000000.000100");
         let bobs = ("room", "1700000000.000200");
@@ -1071,11 +1045,8 @@ mod tests {
             session(2, Some("bob"), bobs, 700, 650),
             session(3, Some("alice"), alices, 600, 100),
             session(4, Some("alice"), direct, 500, 400),
-            // Nobody asked the broker for anything, so nobody can be named.
             session(5, None, direct, 300, 200),
-            // Started before a one-hour lookback and finished inside it.
             session(6, Some("alice"), alices, 7_200, 3_000),
-            // Finished before a one-hour lookback opened.
             session(7, Some("alice"), alices, 7_200, 3_601),
         ]
     }
@@ -1128,7 +1099,6 @@ mod tests {
         }
         let (bob, _) = sessions_of("bob", NOW);
         assert_eq!(listed(&bob), [2]);
-        // Two threads in one channel are two conversations.
         assert!(bob["rows"][0]["conversation"].is_string());
         assert_ne!(bob["rows"][0]["conversation"], rows[0]["conversation"]);
     }
@@ -1138,7 +1108,6 @@ mod tests {
         let (first, _) = sessions_of("bob", NOW);
         let (later, _) = sessions_of("bob", NOW + 60_000_000);
         assert_eq!(first.to_string(), later.to_string());
-        // Two that ended together keep one order, whichever the store answers first.
         let span = |trace: u32| session_span(trace, "", "", 60, 0);
         let traces = json!({"hits":[span(1), span(2)]}).to_string();
         let read = |spans: Value| {
@@ -1198,8 +1167,6 @@ mod tests {
     const PROMPT: &str = "PROMPT-TEXT";
     const TOOL_OUTPUT: &str = "TOOL-OUTPUT";
 
-    /// One `prompt.model_turn` span. `said` is what it answered and the tools it called, or `None`
-    /// for a turn that failed before it answered.
     struct Turn {
         trace: u32,
         number: u32,
@@ -1228,9 +1195,8 @@ mod tests {
             self
         }
 
-        /// The `events` column: one JSON array as a string, each event's `name` first, the answer
-        /// after the prompts and another event after it. The prompt quotes an answer event, as one
-        /// about this telemetry would.
+        // Preserve OpenObserve's name-first event encoding, a quoted answer inside the prompt and a
+        // trailing accounting event after the real answer.
         fn events(&self) -> String {
             let quoted = r#"{"name":"agent.model.answer","answer":"IMITATION"}"#;
             let prompt = json!(format!("{} {quoted}", self.prompt));
@@ -1254,10 +1220,8 @@ mod tests {
         }
     }
 
-    /// A store that holds one conversation's sessions and turns and answers the two statements
-    /// `openobserve answers` writes, oldest first, whatever order they ask for.
-    ///
-    /// It makes the cut only when it is asked for, and otherwise answers the whole `events`.
+    // Return rows oldest first even when SQL requests newest first, so the tests catch a reader
+    // that relies on store order.
     struct Conversations {
         sessions: Vec<Value>,
         turns: Vec<Turn>,
@@ -1396,18 +1360,15 @@ mod tests {
         assert_eq!(listed(&other), [2]);
         assert_eq!(other["rows"][0]["answer"], "other answer");
 
-        // The channel alone: an empty list for one request, and no turn is asked for.
         let mut store = two_threads();
         let empty = json!({"rows":[],"returned":0,"total":0,"truncated":false,"omittedRows":0});
         assert_eq!(store.read(""), empty);
         assert_eq!(store.calls.len(), 1);
-        // Leaving the thread out is the same read.
         let input = json!({"conversation":CHANNEL,"sinceSeconds":3600});
         let unnamed = invoke_with("conversation-answers", input, &settings(), NOW, |request| {
             Ok(store.send(&request))
         });
         assert_eq!(unnamed.expect("an answer"), empty);
-        // What was said outside every thread is the channel's own.
         store.sessions.push(session_span(4, CHANNEL, "", 300, 200));
         assert_eq!(listed(&store.read("")), [4]);
         assert_eq!(listed(&store.read(OTHER)), [2]);
@@ -1451,7 +1412,6 @@ mod tests {
             .collect();
         assert_eq!(answer["rows"][0]["toolCalls"], json!(expected));
 
-        // An earlier turn's text is not the final answer when the last turn recorded none.
         store.turns.push(Turn::new(1, 13, 870));
         let answer = store.read(ONE);
         assert!(answer["rows"][0]["answer"].is_null(), "{answer}");
@@ -1463,7 +1423,6 @@ mod tests {
         let mut turns = vec![
             Turn::new(1, 1, 890).said("", &[("gh.read", r#"{"number":7}"#)]),
             Turn::new(1, 2, 880).said("short answer", &[]),
-            // No answer to cut to, which must not mean the whole string.
             Turn::new(2, 1, 490),
         ];
         for turn in &mut turns {
@@ -1488,9 +1447,7 @@ mod tests {
     #[test]
     fn answers_are_kept_by_when_the_message_ended() {
         let sessions = vec![
-            // Started before the one-hour lookback and finished inside it.
             session_span(1, CHANNEL, ONE, 7_200, 3_599),
-            // Finished before it opened.
             session_span(2, CHANNEL, ONE, 7_200, 3_601),
         ];
         let turns = vec![
@@ -1529,7 +1486,6 @@ mod tests {
             assert_eq!(answer["truncated"], truncated);
             assert_eq!(answer["total"].is_null(), truncated);
         }
-        // Past the turn limit the older message would be missing its first turn, so it is left out.
         for (older, rows) in [(400, vec![2, 1]), (401, vec![2])] {
             let sessions = vec![
                 session_span(1, CHANNEL, ONE, 3_000, 2_000),
@@ -1632,7 +1588,6 @@ mod tests {
     #[test]
     fn stats_include_a_retry_without_counting_an_extra_turn() {
         let sessions = r#"{"hits":[{"trace_id":"00000000000000000000000000000001"}],"total":1}"#;
-        // Two turns (100 and 300 ms). The second's first attempt failed without usage.
         let turns = r#"{"hits":[{"turns":2,"p50":200000.0,"p95":300000.0,
             "input_tokens":140,"cached_input_tokens":25,"output_tokens":30,
             "reasoning_output_tokens":7,"total_tokens":170}],"total":1}"#;
@@ -1730,8 +1685,6 @@ mod tests {
 
     #[test]
     fn provider_bodies_bound_loads_to_the_latest_boot_and_at_most_one_day() {
-        // Real log keys: the load precedes broker.started by 0.4 s. The preceding
-        // boot's load must not leak into this startup's providers.
         let boot = NOW - 2_000_000;
         let previous = boot - 120_000_000;
         let loads = [
@@ -1828,7 +1781,6 @@ mod tests {
             .filter(|row| row["outcome"] == "Succeeded")
             .count();
         assert_eq!(succeeded, 1);
-        // The SQL aggregate is returned by the store and passed through the usage fold.
         let aggregate = json!({"hits":[{"bucket":"openobserve","calls":rows.len(),"succeeded":succeeded}],"total":1});
         let (result, bodies) = capture(
             "broker-usage",

@@ -2,15 +2,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-/// Widest a single cell renders before it is elided.
 const MAX_CELL: usize = 48;
 
-/// Renders one answer as a fixed-width text table.
-///
-/// Three shapes reach this: an envelope with `rows`, the `openobserve providers` envelope with
-/// `providers`, and the `openobserve stats` object. The first two become a column table with a footer
-/// line carrying the truncation marker; the third becomes a two-column table of flattened paths,
-/// with the same marker as its last row.
 #[must_use]
 pub fn render(value: &Value) -> String {
     for key in ["rows", "providers"] {
@@ -176,8 +169,6 @@ fn push_row(out: &mut String, cells: &[String], widths: &[usize]) {
     out.push('\n');
 }
 
-/// The truncation marker, which every format carries because dropping rows silently is the one
-/// thing this provider must never do.
 fn footer(envelope: &Value, shown: usize) -> String {
     let total = envelope.get("total").and_then(Value::as_u64);
     let omitted = envelope.get("omittedRows").and_then(Value::as_u64);
@@ -216,8 +207,8 @@ fn cell(value: &Value) -> String {
     rendered
 }
 
-/// Adds the truncation marker to a rows envelope whose table is empty, so an empty answer still
-/// says whether it was empty because nothing matched or because everything was dropped.
+// Adds the truncation marker to a rows envelope whose table is empty, so an empty answer still says
+// whether it was empty because nothing matched or because everything was dropped.
 #[must_use]
 pub fn empty_marker(envelope: &Map<String, Value>) -> String {
     footer(&Value::Object(envelope.clone()), 0)
@@ -313,15 +304,12 @@ mod tests {
             "omittedRows": 0
         }));
         let lines: Vec<&str> = table.lines().collect();
-        // Alphabetical, which is what the parsed object's key order gives and is stable per run.
         assert_eq!(
             lines[0].split_whitespace().collect::<Vec<_>>(),
             ["duration_ms", "operation_name", "trace_id"]
         );
         assert!(lines[1].starts_with("---"), "{table}");
         assert!(lines[2].contains("gateway.session"), "{table}");
-        // Columns line up: both rows start their second column at the same offset, and it is the
-        // offset the header uses too.
         assert_eq!(
             lines[2].find("gateway.session"),
             lines[3].find("prompt.model_turn")
@@ -333,7 +321,6 @@ mod tests {
         assert_eq!(lines.last().copied(), Some("-- 2 of 2 rows"));
     }
 
-    /// The truncation marker is in both formats. In the table it is the footer.
     #[test]
     fn the_table_footer_carries_the_truncation_marker() {
         let table = render(&json!({
@@ -376,7 +363,6 @@ mod tests {
             "{table}"
         );
         assert!(table.contains("truncated"), "{table}");
-        // Values line up in one column.
         let offsets: Vec<usize> = table
             .lines()
             .map(|line| line.rfind("  ").expect("a gap"))
@@ -384,7 +370,6 @@ mod tests {
         assert!(offsets.windows(2).all(|pair| pair[0] == pair[1]), "{table}");
     }
 
-    /// A cell that carries a long string or a newline cannot break the table's shape.
     #[test]
     fn a_wide_or_multiline_cell_is_elided_onto_one_line() {
         let table = render(&json!({
