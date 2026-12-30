@@ -33,7 +33,7 @@ const ANSWER_EVENT: &str = "agent.model.answer";
 /// No prompt can imitate it: inside a JSON string every quote is escaped, so these bytes are only
 /// ever the start of the event itself.
 const ANSWER_EVENT_START: &str = r#"{"name":"agent.model.answer""#;
-/// Broker provider loads precede the `broker_started` record in the same startup.
+/// Broker provider loads precede the `broker.started` record in the same startup.
 const PROVIDER_LOAD_LEAD_SECONDS: u64 = 300;
 const MAX_PROVIDER_WINDOW_SECONDS: u64 = 86_400;
 /// How long before the lookback a session may have started and still be found by its end.
@@ -510,9 +510,11 @@ fn decisions_sql(stream: &str, agent: &str) -> String {
     )
 }
 
+/// Checked with OpenObserve v0.92.0, which stores the OTLP log message in `body`.
+/// Only the timestamps of the latest and previous starts are needed.
 fn boot_sql(stream: &str) -> String {
     format!(
-        "SELECT _timestamp FROM \"{stream}\" WHERE event = 'broker_started' \
+        "SELECT _timestamp FROM \"{stream}\" WHERE body = 'broker.started' \
          ORDER BY _timestamp DESC LIMIT 2"
     )
 }
@@ -801,7 +803,7 @@ fn number(row: &Value, key: &str) -> u64 {
     }
 }
 
-/// Every column the planned statements name, for the projection test. The two for `openobserve sessions`
+/// Columns for the projection test, excluding the `body` filter. The two for `openobserve sessions`
 /// and the two for `openobserve answers` have tests of their own.
 #[cfg(test)]
 pub(crate) fn planned_columns() -> Vec<&'static str> {
@@ -829,7 +831,6 @@ pub(crate) fn planned_columns() -> Vec<&'static str> {
         "outcome",
         "duration_ms",
         "_timestamp",
-        "event",
         "provider",
         "artifact_sha256",
         "capabilities",
@@ -849,7 +850,7 @@ mod tests {
         planned_columns, sessions_sql, trace_sql, turns_sql, usage_sql,
     };
 
-    /// The whole exclusion list, against every column any statement in this file names.
+    /// Check the projected columns against the whole exclusion list.
     ///
     /// This is the mechanized form of #250's "the projection lists columns, it never `SELECT *`s":
     /// a statement that grows a column fails here rather than shipping a leak.

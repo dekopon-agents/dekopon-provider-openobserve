@@ -1730,15 +1730,15 @@ mod tests {
 
     #[test]
     fn provider_bodies_bound_loads_to_the_latest_boot_and_at_most_one_day() {
-        // Real log keys: the load precedes broker_started by 0.4 s. The preceding
+        // Real log keys: the load precedes broker.started by 0.4 s. The preceding
         // boot's load must not leak into this startup's providers.
         let boot = NOW - 2_000_000;
         let previous = boot - 120_000_000;
         let loads = [
-            json!({"_timestamp":previous-400_000,"level":"INFO","message":"loaded broker provider","provider":"old","path":"old.wasm","artifact_bytes":12,"artifact_sha256":"001122334455","compile_ms":10,"capabilities":1,"command_words":1,"command_export":"run-command","target":"dekopon_broker_host","trace_id":"a","span_id":"b"}),
-            json!({"_timestamp":boot-400_000,"level":"INFO","message":"loaded broker provider","provider":"openobserve","path":"openobserve.wasm","artifact_bytes":12,"artifact_sha256":"aabbccddeeff","compile_ms":10,"capabilities":4,"command_words":3,"command_export":"run-command","target":"dekopon_broker_host","trace_id":"c","span_id":"d"}),
+            json!({"_timestamp":previous-400_000,"level":"INFO","body":"provider.loaded","provider":"old","path":"old.wasm","artifact_bytes":12,"artifact_sha256":"001122334455","compile_ms":10,"capabilities":1,"command_words":1,"command_export":"run-command","target":"dekopon_broker_host","trace_id":"a","span_id":"b"}),
+            json!({"_timestamp":boot-400_000,"level":"INFO","body":"provider.loaded","provider":"openobserve","path":"openobserve.wasm","artifact_bytes":12,"artifact_sha256":"aabbccddeeff","compile_ms":10,"capabilities":4,"command_words":3,"command_export":"run-command","target":"dekopon_broker_host","trace_id":"c","span_id":"d"}),
         ];
-        let boot_sql = "SELECT _timestamp FROM \"dekopon\" WHERE event = 'broker_started' ORDER BY _timestamp DESC LIMIT 2";
+        let boot_sql = "SELECT _timestamp FROM \"dekopon\" WHERE body = 'broker.started' ORDER BY _timestamp DESC LIMIT 2";
         let load_sql = "SELECT provider, artifact_sha256, capabilities, command_words, command_export, compile_ms FROM \"dekopon\" WHERE provider IS NOT NULL AND artifact_sha256 IS NOT NULL ORDER BY _timestamp ASC LIMIT 200";
         for (latest, older, expected_start, returned) in [
             (boot, Some(previous), previous + 1, 1),
@@ -1747,9 +1747,9 @@ mod tests {
             (NOW + 1, None, 0, 0),
         ] {
             let boots = if let Some(older) = older {
-                json!({"hits":[{"_timestamp":latest,"level":"INFO","event":"broker_started","target":"dekopon_brokerd"},{"_timestamp":older,"event":"broker_started"}],"total":2})
+                json!({"hits":[{"_timestamp":latest,"level":"INFO","body":"broker.started","target":"dekopon_brokerd"},{"_timestamp":older,"body":"broker.started"}],"total":2})
             } else {
-                json!({"hits":[{"_timestamp":latest,"event":"broker_started"}],"total":1})
+                json!({"hits":[{"_timestamp":latest,"body":"broker.started"}],"total":1})
             };
             let mut bodies = vec![];
             let result = invoke_with(
@@ -1786,6 +1786,7 @@ mod tests {
             if latest > NOW {
                 assert_eq!(bodies.len(), 1);
             } else {
+                assert_eq!(result["bootedAtUs"], latest);
                 assert_eq!(bodies.len(), 2);
                 assert_eq!(
                     bodies[1]["query"],
@@ -1798,6 +1799,18 @@ mod tests {
                 }
             }
         }
+
+        let (result, bodies) = capture(
+            "broker-providers",
+            json!({"view":"providers", "sinceSeconds":86400}),
+            &[include_str!("../tests/fixtures/search-empty.json")],
+        );
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies[0]["query"]["sql"], boot_sql);
+        assert_eq!(
+            result.expect("no broker start"),
+            json!({"bootedAtUs":null,"providers":[],"truncated":false})
+        );
     }
 
     #[test]

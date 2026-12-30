@@ -8,7 +8,10 @@ is not a stream-level RBAC boundary against a compromised provider or direct acc
 
 ## Owner setup
 
-This version needs a Dekopon broker with the `dekopon:settings/config@0.1.0` import. Settings are
+This release requires Dekopon v0.239.0 or later. `openobserve providers` finds the latest
+broker start by matching `broker.started` in the OpenObserve log column `body`.
+
+The broker supplies settings through the `dekopon:settings/config@0.1.0` import. Settings are
 available only during authorized `invoke`, never in `describe` or `run-command`:
 
 ```yaml
