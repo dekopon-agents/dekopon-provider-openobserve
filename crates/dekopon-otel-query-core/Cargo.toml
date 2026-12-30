@@ -10,9 +10,8 @@ publish = false
 
 [dependencies]
 clap.workspace = true
-# The guest HTTP facade, for `Request`/`Response` alone. It carries no transport — `send` is a host
-# import — so a native `cargo test` links it and never calls it, which is what lets every planner
-# and folder in this crate be tested as ordinary Rust against recorded bytes.
+# For `Request` and `Response` alone. Sending is a host import, so `cargo test` links this and never
+# calls it.
 dekopon-provider-sdk.workspace = true
 serde.workspace = true
 serde_json.workspace = true

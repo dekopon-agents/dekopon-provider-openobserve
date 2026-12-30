@@ -1,4 +1,3 @@
-//! Real component ABI and manifest conformance. No live store is contacted.
 use dekopon_openobserve_provider::OpenObserveProvider;
 use dekopon_provider_sdk::provider;
 use dekopon_provider_sdk_testkit::conformance;

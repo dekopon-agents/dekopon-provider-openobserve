@@ -1,32 +1,15 @@
-//! Fitting a result under the grant's output ceiling.
-//!
-//! The host's `OutputTooLarge` stays the backstop. This is a courtesy, not a security bound: a
-//! ceiling enforced by the thing being bounded is not a bound.
-
 use serde_json::{Map, Value};
 
-/// The ceiling this provider fits to when the owner's is unknown.
-///
-/// A component cannot read its own constraint set — `ExecutionConstraints` is owner-side and a
-/// query-window or output-size key on it would be tree growth for this provider's sake. So the
-/// default matches the narrowest `maxOutputBytes` #250's example constraint sets write (64 KiB for
-/// the stats words) and every word takes `--max-output-bytes` to raise it as far as the owner's
-/// own ceiling, which the host enforces regardless.
+// A component can't read its own constraint set, so this is a guess at the owner's
+// `maxOutputBytes`, which the host enforces.
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 64 * 1024;
 
-/// The largest ceiling a caller may name, matching #250's widest example constraint set.
 pub const MAX_OUTPUT_BYTES_CEILING: usize = 1024 * 1024;
 
-/// The smallest ceiling worth honouring: below this even an empty envelope will not fit.
 pub const MIN_OUTPUT_BYTES: usize = 1024;
 
-/// Builds `{"rows": [...], "returned": n, "total": t, "truncated": bool, "omittedRows": n}` fitted
-/// under `max_bytes`, dropping rows from the tail.
-///
-/// `Some(total)` is the store's own count of matching rows, which is why a truncated answer still
-/// reports an exact population: `omittedRows` counts what this envelope left out of what the store
-/// sent, and `total` says how many the store had. `None` means the store held more rows than were
-/// fetched and cannot say how many: `truncated` is true and `total` and `omittedRows` are null.
+// Keep a prefix of the ordered rows because search relies on an empty truncated result to report
+// that the first row alone exceeded the byte budget.
 #[must_use]
 pub fn fit_rows(mut rows: Vec<Value>, total: Option<u64>, max_bytes: usize) -> Value {
     let fetched = rows.len();
@@ -39,11 +22,6 @@ pub fn fit_rows(mut rows: Vec<Value>, total: Option<u64>, max_bytes: usize) -> V
     }
 }
 
-/// Fits an object-shaped result by dropping one named list from the tail until it fits.
-///
-/// The stats shapes are objects, not row lists, and their only unbounded member is a map — the
-/// per-capability call counts, the per-reason denial counts. Everything else is a fixed set of
-/// scalars, so trimming the map is the whole story.
 #[must_use]
 pub fn fit_object(mut object: Map<String, Value>, trimmable: &str) -> Value {
     let ceiling = object
@@ -74,7 +52,6 @@ pub fn fit_object(mut object: Map<String, Value>, trimmable: &str) -> Value {
     }
 }
 
-/// Serialized byte length, measured rather than estimated.
 #[must_use]
 pub fn serialized_len(value: &Value) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
@@ -114,7 +91,6 @@ mod tests {
             .collect()
     }
 
-    /// Nothing is dropped when everything fits, and `total` is the store's count, not the row count.
     #[test]
     fn a_result_that_fits_is_returned_whole() {
         let fitted = fit_rows(rows(3), Some(3), 64 * 1024);
@@ -124,8 +100,6 @@ mod tests {
         assert_eq!(fitted["omittedRows"], 0);
     }
 
-    /// The store having more than the provider asked for is itself truncation, and it is reported
-    /// even when every fetched row fit.
     #[test]
     fn a_store_with_more_rows_than_the_limit_is_reported_as_truncated() {
         let fitted = fit_rows(rows(5), Some(1_873), 64 * 1024);
@@ -135,7 +109,6 @@ mod tests {
         assert_eq!(fitted["omittedRows"], 1_868);
     }
 
-    /// Rows come off the tail until the envelope fits, and the count is exact, never an estimate.
     #[test]
     fn rows_are_dropped_from_the_tail_until_the_envelope_fits() {
         let fitted = fit_rows(rows(200), Some(200), 2_048);
@@ -163,7 +136,6 @@ mod tests {
         assert_eq!(small["truncated"], true);
     }
 
-    /// An object-shaped stat trims its one unbounded map, and says how many entries it dropped.
     #[test]
     fn an_object_shape_trims_its_unbounded_map() {
         let mut capabilities = Map::new();

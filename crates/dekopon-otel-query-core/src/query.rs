@@ -1,16 +1,3 @@
-//! The backend-neutral query a word becomes, and the JSON it travels as.
-//!
-//! A command word produces a capability proposal, and that proposal is authorized on exactly the
-//! path a direct `cap openobserve.agent-stats {…}` call takes. So the word layer and the `invoke`
-//! layer must agree on one wire shape, and this is it: camelCase keys, closed schemas, no field
-//! whose absence changes what is read.
-//!
-//! camelCase is not a style choice. The sandboxed shell rewrites `--kebab-flags` into camelCase
-//! JSON keys before it calls a capability, so a provider that declares snake_case fields with
-//! `deny_unknown_fields` can never be called through the flag form — which is precisely the bug
-//! `dekopon-provider-mediawiki` v0.1.0 shipped. Declaring the wire in camelCase makes the flag form
-//! and the object form land on the same keys.
-
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -22,48 +9,27 @@ use crate::window::{
 
 pub const MAX_LIMIT: u32 = 500;
 pub const DEFAULT_LIMIT: u32 = 100;
-/// The default org path segment on an OpenObserve deployment.
 pub const DEFAULT_ORG: &str = "default";
-/// The stream both dekopon daemons route their traces and logs into.
 pub const DEFAULT_STREAM: &str = "dekopon";
-/// How many sessions one `openobserve stats` folds over.
-///
-/// The second query scopes by `trace_id IN (…)`; at most 50 unique validated ids are accepted
-/// even if a hostile upstream returns more hits than requested. More
-/// sessions than this in the window sets `truncated`.
+// Apply the 50-session cap after validating and deduplicating trace IDs because the store can
+// return more hits than requested.
 pub const MAX_SESSIONS: u32 = 50;
-/// How many of one person's traces one `openobserve sessions` reads.
-///
-/// The second query scopes by `trace_id IN (…)`, so this is a request-body budget: 200 quoted ids
-/// fit inside a 16 KiB `maxRequestBytes`. More traces than this sets `truncated`.
+// 200 quoted ids in `trace_id IN (…)` fit inside a 16 KiB `maxRequestBytes`.
 pub const MAX_PERSON_TRACES: u32 = 200;
-/// How many of one conversation's messages one `openobserve answers` reads.
-///
-/// The second query scopes by `trace_id IN (…)`, so this is the same request-body budget as
-/// [`MAX_PERSON_TRACES`]. More messages than this sets `truncated`.
+// The same request-body budget as [`MAX_PERSON_TRACES`].
 pub const MAX_CONVERSATION_MESSAGES: u32 = 200;
-/// How many model turns one `openobserve answers` reads across those messages.
-///
-/// Past this the oldest turns are missing, so the messages they belong to are left out whole and
-/// `truncated` is set.
 pub const MAX_CONVERSATION_TURNS: u32 = 1_000;
-/// Maximum aggregate groups returned.
 pub const MAX_GROUPS: u32 = 50;
-/// Default aggregate groups returned.
 pub const DEFAULT_GROUPS: u32 = 20;
 
-/// A telemetry signal, which selects the store's `type=` and the shape of a row.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Signal {
-    /// Spans. One row is one span, with folded span attributes as columns.
     Traces,
-    /// Log records. One row is one record, with folded attributes as columns.
     Logs,
 }
 
 impl Signal {
-    /// The value of the store's `type=` query parameter.
     #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -79,35 +45,23 @@ impl fmt::Display for Signal {
     }
 }
 
-/// How an answer is rendered.
-///
-/// `Json` is the default and the composable one: the shell's `jq` builtin takes the piped command's
-/// *value*, so one JSON object pipes into `jq '.rows[] | .duration_ms'` with no wrapper. `Table` is
-/// a fixed-width text table for a model to read directly, returned as a string because the shell
-/// emits a string result verbatim. Both carry the truncation marker.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
-    /// One JSON object. The default.
     #[default]
     Json,
-    /// A fixed-width text table.
     Table,
 }
 
-/// How `openobserve usage` groups its rows.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UsageGrouping {
-    /// One row per provider id.
     #[default]
     Provider,
-    /// One row per capability id.
     Capability,
 }
 
 impl UsageGrouping {
-    /// The folded column the grouping keys on.
     #[must_use]
     pub fn column(&self) -> &'static str {
         match self {
@@ -117,29 +71,18 @@ impl UsageGrouping {
     }
 }
 
-/// Everything every word carries: where the store is, which stream, and over what window.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Scope {
-    /// The store's base URL, without a trailing slash: `https://openobserve.example/openobserve`.
-    ///
-    /// An argument rather than a build constant, because a self-hosted store has no well-known
-    /// address the way `api.github.com` does. Any host outside the owner's `allowedHosts` is a
-    /// `Denied` egress recorded on the trace, never a leak.
     pub url: String,
-    /// The store's organization path segment.
     #[serde(default = "default_org")]
     pub org: String,
-    /// The stream both dekopon daemons export into.
     #[serde(default = "default_stream")]
     pub stream: String,
-    /// The requested window for row reads; absent for fixed-window aggregates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_seconds: Option<u64>,
-    /// The ceiling the result is fitted under.
     #[serde(default = "default_max_output_bytes")]
     pub max_output_bytes: usize,
-    /// How the answer is rendered.
     #[serde(default)]
     pub format: Format,
 }
@@ -157,13 +100,8 @@ fn default_max_output_bytes() -> usize {
 }
 
 impl Scope {
-    /// Checks the parts a guest can check, and normalizes the URL.
-    ///
-    /// Deliberately shallow: the broker owns authorization, and a guest that re-implemented host
-    /// allowlisting would be asserting a bound it cannot enforce. What is checked here is what
-    /// would otherwise produce a confusing upstream error — a scheme the host will refuse anyway,
-    /// a URL already carrying the query string this provider appends, an org or stream name that
-    /// would need quoting in a path or a SQL identifier.
+    // Shallow on purpose: the broker decides the destination, and this only catches what would fail
+    // confusingly at the store.
     pub fn validate(&mut self) -> Result<(), QueryError> {
         self.url = self.url.trim_end_matches('/').to_owned();
         if !(self.url.starts_with("http://") || self.url.starts_with("https://")) {
@@ -196,7 +134,6 @@ impl Scope {
         Ok(())
     }
 
-    /// Resolves the window against a clock reading in microseconds.
     #[must_use]
     pub fn window(&self, now_us: u64) -> Window {
         Window::ending_at(
@@ -206,106 +143,74 @@ impl Scope {
     }
 }
 
-/// A statement the caller wrote. It names its own stream, so [`Scope::stream`] is not read.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SearchQuery {
-    /// Where and when.
     #[serde(flatten)]
     pub scope: Scope,
-    /// Which signal, which selects the store's `type=`.
     pub signal: Signal,
-    /// The statement. One statement, no trailing `;`, must start with `SELECT`.
     pub sql: String,
-    /// The row ceiling, at most 500.
     #[serde(default = "default_limit")]
     pub limit: u32,
 }
 
-/// Every span of one trace.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TraceQuery {
-    /// Where and when.
     #[serde(flatten)]
     pub scope: Scope,
-    /// The 32-hex-character W3C trace id.
     pub trace_id: String,
-    /// The span ceiling, at most 500.
     #[serde(default = "default_limit")]
     pub limit: u32,
 }
 
-/// One agent's own numbers.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AgentStatsQuery {
-    /// Where and when.
     #[serde(flatten)]
     pub scope: Scope,
-    /// The agent whose sessions are folded.
-    ///
-    /// A flag in 0.1.0, and #248 says why that is second best: Cedar decides on `context.agent`,
-    /// which the broker stamps, and it cannot compare provider input against context. So a grant of
-    /// `openobserve.agent-stats` lets its holder name any agent. The `dekopon:meta/caller@0.1.0`
-    /// import that would make the scope a fact of the invocation does not exist yet.
+    // Cedar cannot compare this caller-supplied agent with the broker-stamped `context.agent`, so
+    // an `openobserve.agent-stats` grant covers every agent.
     pub agent: String,
 }
 
-/// One person's finished sessions.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PersonSessionsQuery {
-    /// Where, and how long ago a session may have ended.
     #[serde(flatten)]
     pub scope: Scope,
-    /// The principal the broker's decision records name. Cedar cannot compare it against the
-    /// caller, so a grant lets its holder name any person.
+    // The principal the broker's decision records name. Cedar cannot compare it against the caller,
+    // so a grant lets its holder name any person.
     pub person: String,
 }
 
-/// What an agent answered in one conversation, and the tools it called to get there.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ConversationAnswersQuery {
-    /// Where, and how long ago a message may have been finished.
     #[serde(flatten)]
     pub scope: Scope,
-    /// The conversation's recorded id. On a threaded transport this is the channel, which many
-    /// people share.
     pub conversation: String,
-    /// The thread within it. Empty, the default, is how dekopon records "no thread", so leaving it
-    /// out reads only what was said outside every thread.
     #[serde(default)]
     pub thread: String,
 }
 
-/// The fleet views, all three of them.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct BrokerQuery {
-    /// Where and when.
     #[serde(flatten)]
     pub scope: Scope,
-    /// Which view.
     pub view: BrokerView,
-    /// How `usage` groups. Ignored by the other two views.
     #[serde(default)]
     pub by: UsageGrouping,
-    /// The group ceiling (ignored for provider row reads).
     #[serde(default = "default_group_limit")]
     pub limit: u32,
 }
 
-/// Which fleet view a command asked for.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BrokerView {
-    /// What is loaded, as of the last boot in the window.
     Providers,
-    /// Calls, grouped.
     Usage,
-    /// Refusals, grouped by reason.
     Denials,
 }
 
@@ -317,25 +222,17 @@ fn default_group_limit() -> u32 {
     DEFAULT_GROUPS
 }
 
-/// The typed form of one authorized invocation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Query {
-    /// `openobserve search`.
     Search(SearchQuery),
-    /// `openobserve trace`.
     Trace(TraceQuery),
-    /// `openobserve stats`.
     AgentStats(AgentStatsQuery),
-    /// `openobserve sessions`.
     PersonSessions(PersonSessionsQuery),
-    /// `openobserve answers`.
     ConversationAnswers(ConversationAnswersQuery),
-    /// `openobserve providers`, `openobserve usage`, `openobserve denials`.
     Broker(BrokerQuery),
 }
 
 impl Query {
-    /// Where and when, for whichever word this is.
     #[must_use]
     pub fn scope(&self) -> &Scope {
         match self {
@@ -348,7 +245,6 @@ impl Query {
         }
     }
 
-    /// Validates and normalizes every bound the guest owns.
     pub fn validate(&mut self) -> Result<(), QueryError> {
         match self {
             Self::Search(query) => {
@@ -400,20 +296,16 @@ impl Query {
     }
 }
 
-/// Why a query was refused before it cost a request.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QueryError {
     code: &'static str,
     message: String,
 }
 
-/// The code for an argument this provider refused.
 pub const INVALID_INPUT: &str = "invalid-input";
-/// The code for a store that could not be reached or did not answer usefully.
 pub const UPSTREAM_FAILURE: &str = "upstream-failure";
 
 impl QueryError {
-    /// An argument this provider refused.
     #[must_use]
     pub fn invalid(message: impl fmt::Display) -> Self {
         Self {
@@ -422,7 +314,6 @@ impl QueryError {
         }
     }
 
-    /// A store that could not be reached or did not answer usefully.
     #[must_use]
     pub fn upstream(message: impl fmt::Display) -> Self {
         Self {
@@ -431,13 +322,11 @@ impl QueryError {
         }
     }
 
-    /// The stable classification.
     #[must_use]
     pub fn code(&self) -> &'static str {
         self.code
     }
 
-    /// The bounded explanation.
     #[must_use]
     pub fn message(&self) -> &str {
         &self.message
@@ -516,8 +405,8 @@ fn check_agent(agent: &str) -> Result<(), QueryError> {
     Ok(())
 }
 
-/// Dekopon's own alphabet for a principal. A name outside it can never match a record, and an empty
-/// list would hide the mistake.
+// A name outside dekopon's own alphabet can never match a record, and an empty list would hide the
+// mistake.
 fn check_person(person: &str) -> Result<(), QueryError> {
     if person.is_empty()
         || person.len() > 128
@@ -532,14 +421,10 @@ fn check_person(person: &str) -> Result<(), QueryError> {
     Ok(())
 }
 
-/// The longest conversation or thread id accepted.
 pub const MAX_CONVERSATION_ID: usize = 256;
 
-/// Checks a conversation or thread id and folds it to lowercase.
-///
-/// Every id dekopon has been seen to record is lowercase, while a chat client shows some in
-/// capitals; unfolded, one of those would match nothing and read as an empty conversation. The
-/// alphabet leaves out quotes and backslash, so an id cannot end the SQL literal it is compared in.
+// Dekopon records ids in lowercase while some chat clients show capitals, which would match nothing
+// and read as an empty conversation. Without quotes or backslash an id cannot end its SQL literal.
 fn check_conversation(flag: &str, id: &str) -> Result<String, QueryError> {
     if id.is_empty()
         || id.len() > MAX_CONVERSATION_ID
@@ -554,12 +439,8 @@ fn check_conversation(flag: &str, id: &str) -> Result<String, QueryError> {
     Ok(id.to_ascii_lowercase())
 }
 
-/// The whole SQL policy: one statement, starting with `SELECT` or `WITH`, with no embedded `;`.
-///
-/// Not a parser, on purpose — #250's non-goals rule one out. It is a gate against the two things
-/// that turn one authorized read into something else: a second statement, and a statement that is
-/// not a read. Everything past that is the store's problem, and a store that refuses a statement
-/// answers with a 400 the caller can read.
+// Not a parser on purpose: it stops a second statement and anything that is not a read, and the
+// store refuses the rest.
 pub fn check_statement(sql: &str) -> Result<String, QueryError> {
     let trimmed = sql.trim().trim_end_matches(';').trim();
     if trimmed.is_empty() {
@@ -591,11 +472,6 @@ pub fn check_statement(sql: &str) -> Result<String, QueryError> {
     Ok(trimmed.to_owned())
 }
 
-/// Escapes a value for a single-quoted SQL literal.
-///
-/// Doubling the quote is the whole escape SQL defines for a single-quoted string, and every value
-/// this provider interpolates has already been checked into a narrow alphabet — agent ids, trace
-/// ids, capability ids out of the store. The doubling is the belt for the braces.
 #[must_use]
 pub fn quote_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
@@ -620,8 +496,6 @@ mod tests {
         }
     }
 
-    /// The wire is camelCase in both directions, which is what makes the shell's `--flag` rewriting
-    /// land on the right keys. A snake_case field here is the mediawiki v0.1.0 bug.
     #[test]
     fn the_wire_shape_is_camel_case_and_closed() {
         let query = SearchQuery {
@@ -658,7 +532,6 @@ mod tests {
         );
     }
 
-    /// Defaults exist so a model can type the short form, and they are the documented ones.
     #[test]
     fn the_optional_fields_default_to_the_documented_values() {
         let query: SearchQuery = serde_json::from_value(serde_json::json!({

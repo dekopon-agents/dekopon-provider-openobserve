@@ -1,4 +1,3 @@
-//! Pure command grammar: proposals grant no imports and carry no resolved clock window.
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 
@@ -48,7 +47,6 @@ Options:
 {options}"
 )]
 pub struct Commands {
-    /// The requested action.
     #[command(subcommand)]
     pub action: Action,
 }
@@ -203,10 +201,6 @@ pub enum Action {
     },
 }
 
-/// Converts the parsed action to a capability suffix and closed JSON input.
-///
-/// # Errors
-/// Refuses invalid duration or format before any authorization or request.
 pub fn proposal(action: Action) -> Result<(&'static str, Value), String> {
     let (name, mut input, since, format, max_output_bytes) = match action {
         Action::Trace {

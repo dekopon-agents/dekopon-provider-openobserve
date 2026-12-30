@@ -1,10 +1,3 @@
-//! The OpenObserve backend: `plan` and `fold` for every word, and the SQL each one writes.
-//!
-//! `openobserve stats` finds the agent on `gateway.session`, then uses those trace ids to read
-//! turn durations from `prompt.model_turn` and usage from each `model.complete` attempt.
-//! Neither requires reading the conversation in the span's `events` string.
-//! Broker decisions and executions are rows in the logs stream.
-
 use dekopon_otel_query_core::backend::Backend;
 use dekopon_otel_query_core::fit::fit_rows;
 use dekopon_otel_query_core::output::{AgentStats, Latency, Tokens, agent_stats, broker_providers};
@@ -20,35 +13,25 @@ use sha2::{Digest, Sha256};
 
 use crate::wire;
 
-/// The span an agent's identity is on.
 const SESSION_SPAN: &str = "gateway.session";
-/// One turn, including any retries.
 const TURN_SPAN: &str = "prompt.model_turn";
-/// One model call, with usage when reported.
 const CALL_SPAN: &str = "model.complete";
-/// The span event a turn's answer and tool calls are in.
 const ANSWER_EVENT: &str = "agent.model.answer";
-/// How that event begins inside the `events` string.
-///
-/// No prompt can imitate it: inside a JSON string every quote is escaped, so these bytes are only
-/// ever the start of the event itself.
+// No prompt can imitate this: inside a JSON string every quote is escaped, so these bytes only ever
+// start the event itself.
 const ANSWER_EVENT_START: &str = r#"{"name":"agent.model.answer""#;
-/// Broker provider loads precede the `broker.started` record in the same startup.
+// Broker provider loads precede the `broker.started` record in the same startup.
 const PROVIDER_LOAD_LEAD_SECONDS: u64 = 300;
 const MAX_PROVIDER_WINDOW_SECONDS: u64 = 86_400;
-/// How long before the lookback a session may have started and still be found by its end.
-///
-/// The store selects a span by when it started, so a session that straddles the start of the
-/// lookback is only found by searching from earlier.
+// The store selects a span by when it started, so one that straddles the start of the window is
+// found only by searching from earlier.
 const SESSION_LEAD_SECONDS: u64 = 6 * 60 * 60;
 
-/// The OpenObserve `_search` backend, with the clock reading the plan was resolved against.
 pub(crate) struct OpenObserve {
     now_us: u64,
 }
 
 impl OpenObserve {
-    /// Builds a backend against one clock reading, taken once per invocation.
     pub(crate) fn at(now_us: u64) -> Self {
         Self { now_us }
     }
@@ -57,7 +40,6 @@ impl OpenObserve {
         query.scope().window(self.now_us)
     }
 
-    /// The lookback, opened [`SESSION_LEAD_SECONDS`] earlier.
     fn session_window(&self, query: &Query) -> Window {
         let window = self.window(query);
         Window::between(
@@ -97,8 +79,8 @@ impl Backend for OpenObserve {
                 1 => {
                     let traces = trace_ids(&prior[0], MAX_SESSIONS)?;
                     if traces.is_empty() {
-                        // No sessions means no turns, and an `IN ()` is not a statement. The
-                        // decisions query still runs: a denial does not need a session to exist.
+                        // No sessions means no turns, and `IN ()` is not SQL; the decisions query
+                        // still runs, because a denial needs no session.
                         return wire::search(
                             scope,
                             Signal::Logs,
@@ -309,7 +291,6 @@ impl Backend for OpenObserve {
                 ))
             }
             Query::PersonSessions(_) => {
-                // A person with no traces costs one request and has no sessions.
                 let (spans, more) = match responses {
                     [traces, spans] => {
                         let (traces, _) = wire::hits(traces)?;
@@ -325,7 +306,6 @@ impl Backend for OpenObserve {
                 Ok(fit_rows(rows, total, scope.max_output_bytes))
             }
             Query::ConversationAnswers(_) => {
-                // A conversation with no messages costs one request and has no answers.
                 let (rows, more) = match responses {
                     [sessions, turns] => {
                         let (messages, more) =
@@ -370,11 +350,8 @@ impl Backend for OpenObserve {
     }
 }
 
-/// Fits rows fetched with one more than `limit` asked for.
-///
-/// OpenObserve's `total` is the number of hits returned, not a match count, so the extra row is the
-/// only way to learn that the store held more than the caller asked for. `partial` is the store
-/// saying so itself.
+// OpenObserve's `total` is the number of hits returned, not of matches, so one extra row is the
+// only way to learn that there were more.
 fn fit_limited(mut rows: Vec<Value>, limit: u32, partial: bool, max_output_bytes: usize) -> Value {
     let limit = limit as usize;
     let more = partial || rows.len() > limit;
@@ -383,12 +360,8 @@ fn fit_limited(mut rows: Vec<Value>, limit: u32, partial: bool, max_output_bytes
     fit_rows(rows, total, max_output_bytes)
 }
 
-/// The projected span skeleton of one trace.
-///
-/// Every column here is a non-optional field of OpenObserve's own span record, so the statement
-/// cannot fail on a column a particular deployment never ingested. `events` is deliberately absent:
-/// it is the JSON string a span's events are serialized into, and for dekopon that string carries
-/// `agent.model.prompt` and `agent.model.answer` — the whole conversation.
+// Name only columns every OpenObserve has, because it refuses a statement with one it never
+// ingested; `events` stays out because it holds the whole conversation.
 fn trace_sql(stream: &str, trace_id: &str, limit: u32) -> String {
     format!(
         "SELECT trace_id, span_id, operation_name, service_name, span_kind, span_status, \
@@ -407,10 +380,6 @@ fn sessions_sql(stream: &str, agent: &str) -> String {
     )
 }
 
-/// The traces one person is on, by the broker's decisions about them.
-///
-/// The person is named only in the `WHERE`, so nobody's name is in the answer. The filter also
-/// keeps the grouping to that one person's traces.
 fn person_traces_sql(stream: &str, person: &str) -> String {
     format!(
         "SELECT trace_id, max(_timestamp) AS decided_at FROM \"{stream}\" \
@@ -421,7 +390,7 @@ fn person_traces_sql(stream: &str, person: &str) -> String {
     )
 }
 
-/// The session spans of those traces. A span is exported when it closes, so each one has finished.
+// The session spans of those traces. A span is exported when it closes, so each one has finished.
 fn finished_sessions_sql(stream: &str, traces: &[String]) -> String {
     let ids: Vec<String> = traces.iter().map(|id| quote_literal(id)).collect();
     format!(
@@ -434,10 +403,8 @@ fn finished_sessions_sql(stream: &str, traces: &[String]) -> String {
     )
 }
 
-/// The session spans of one conversation: the named id together with the named thread.
-///
-/// The thread is always compared. dekopon records an empty one for a message outside any thread, so
-/// a channel named alone matches those messages and none of its threads.
+// Always compare the thread: dekopon records an empty one for a message outside any, and a channel
+// named alone must not match its threads.
 fn conversation_sessions_sql(stream: &str, conversation: &str, thread: &str) -> String {
     format!(
         "SELECT trace_id, agent, start_time, end_time FROM \"{stream}\" \
@@ -450,10 +417,8 @@ fn conversation_sessions_sql(stream: &str, conversation: &str, thread: &str) -> 
     )
 }
 
-/// The answer's part of `events`, cut in the store so that a prompt never leaves it.
-///
-/// The answer event comes after the prompt events, which can be hundreds of kilobytes. A turn that
-/// recorded no answer gives null: without the `CASE`, `substr` from 0 would give the whole string.
+// Cut in the store, because the prompts before the answer can be hundreds of kilobytes; without the
+// `CASE`, a turn with no answer would give the whole string.
 fn answer_cut() -> String {
     let start = quote_literal(ANSWER_EVENT_START);
     format!(
@@ -461,10 +426,8 @@ fn answer_cut() -> String {
     )
 }
 
-/// Every model turn of those messages, newest first, so that the limit drops the oldest.
-///
-/// A turn without an answer is a row too: the last turn of a message may be one, and the answer of
-/// an earlier turn is not that message's final answer.
+// A turn without an answer is a row too, because an earlier turn's answer is not the message's
+// final answer.
 fn answers_sql(stream: &str, messages: &[Message]) -> String {
     let ids: Vec<String> = messages
         .iter()
@@ -481,8 +444,8 @@ fn answers_sql(stream: &str, messages: &[Message]) -> String {
     )
 }
 
-/// Aggregate both span kinds in one row. A retry adds a call but no turn. Leave non-turn
-/// durations null so they cannot move either percentile. The fold converts µs to ms.
+// A retry adds a call but no turn, so leave the durations of other spans null or they move the
+// percentiles.
 fn turns_sql(stream: &str, traces: &[String]) -> String {
     let ids: Vec<String> = traces.iter().map(|id| quote_literal(id)).collect();
     let turn = quote_literal(TURN_SPAN);
@@ -510,8 +473,6 @@ fn decisions_sql(stream: &str, agent: &str) -> String {
     )
 }
 
-/// Checked with OpenObserve v0.92.0, which stores the OTLP log message in `body`.
-/// Only the timestamps of the latest and previous starts are needed.
 fn boot_sql(stream: &str) -> String {
     format!(
         "SELECT _timestamp FROM \"{stream}\" WHERE body = 'broker.started' \
@@ -519,11 +480,8 @@ fn boot_sql(stream: &str) -> String {
     )
 }
 
-/// Every provider the broker announced during the latest boot's bounded load interval.
-///
-/// The discriminator is `artifact_sha256 IS NOT NULL` rather than the record's message, because a
-/// log record's body lands in a different column on different store versions while an attribute
-/// folds to a stable column name. `path` is in the record and deliberately not in the projection.
+// Find these by `artifact_sha256`, not by the message: a log record's body lands in a different
+// column on different store versions.
 fn loaded_providers_sql(stream: &str) -> String {
     format!(
         "SELECT provider, artifact_sha256, capabilities, command_words, command_export, compile_ms \
@@ -550,11 +508,7 @@ fn denials_sql(stream: &str, limit: u32) -> String {
     )
 }
 
-/// The session spans that ended at or after `since_us`, newest first, ties in trace order, each
-/// with its end and its trace.
-///
-/// A span's `end_time` is nanoseconds; the output is microseconds, the unit of every other
-/// timestamp this provider emits.
+// A span's `end_time` is nanoseconds, though `_search` takes microseconds.
 fn ended_since(spans: &[Value], since_us: u64) -> Vec<(u64, &str, &Value)> {
     let mut sessions: Vec<(u64, &str, &Value)> = spans
         .iter()
@@ -582,16 +536,13 @@ fn finished_sessions(spans: &[Value], since_us: u64) -> Vec<Value> {
         .collect()
 }
 
-/// One message handled in the named conversation.
 struct Message {
     trace_id: String,
     agent: Option<String>,
-    /// Nanoseconds, the unit the turns' `start_time` is in.
     started_ns: u64,
     ended_us: u64,
 }
 
-/// The messages finished since `since_us`, newest first, and whether the store held more.
 fn conversation_messages(
     response: &Response,
     since_us: u64,
@@ -613,10 +564,7 @@ fn conversation_messages(
     Ok((messages, more))
 }
 
-/// One row per message, and whether a message was left out because its turns were not all read.
-///
-/// Turns are ordered by when they started. The store keeps `model_turn` as text, in which turn 10
-/// comes before turn 2.
+// Order by start, because the store keeps `model_turn` as text, where turn 10 comes before turn 2.
 fn conversation_answers(
     mut messages: Vec<Message>,
     turns: &[Value],
@@ -660,7 +608,6 @@ fn conversation_answers(
     Ok((rows, unread.is_some()))
 }
 
-/// One tool call as the answer event records it. Its `id` and `type` are not read.
 #[derive(Deserialize)]
 struct RecordedCall {
     function: RecordedFunction,
@@ -669,16 +616,13 @@ struct RecordedCall {
 #[derive(Deserialize)]
 struct RecordedFunction {
     name: String,
-    /// What the model wrote, usually a JSON object as a string. Passed through as recorded.
     arguments: Value,
 }
 
-/// What one turn answered and the tools it called, from the cut [`answer_cut`] asked for.
 fn recorded_answer(turn: &Value) -> Result<(Option<String>, Vec<Value>), serde_json::Error> {
     let Some(cut) = turn.get("answered").and_then(Value::as_str) else {
         return Ok((None, Vec::new()));
     };
-    // The cut runs from the answer event to the end of the array it was in.
     let events: Vec<Value> = serde_json::from_str(&format!("[{cut}"))?;
     let mut answer = None;
     let mut calls = Vec::new();
@@ -706,10 +650,8 @@ fn recorded_answer(turn: &Value) -> Result<(Option<String>, Vec<Value>), serde_j
     Ok((answer, calls))
 }
 
-/// A stable opaque key for one conversation, or `None` when the span recorded none.
-///
-/// The thread is part of it: many people's threads share one channel id. Neither is ever shown: on
-/// some transports the id is a phone number.
+// Hashed because on some transports the id is a phone number, and with the thread because many
+// people's threads share a channel id.
 fn conversation_key(span: &Value) -> Option<String> {
     let id = match span.get("conversation_id")? {
         Value::Null => return None,
@@ -787,11 +729,8 @@ fn fold_decisions(rows: &[Value], folded: &mut AgentStats) {
     }
 }
 
-/// A store number, whatever JSON shape it arrived in.
-///
-/// DataFusion returns a `sum` over an all-null column as JSON `null`, an integer count as a number,
-/// and an `approx_percentile_cont` as a float. All three mean "this many" to the shape, so all
-/// three land as a `u64` and an absent one is zero.
+// DataFusion gives `null` for a `sum` over an all-null column and a float for
+// `approx_percentile_cont`.
 fn number(row: &Value, key: &str) -> u64 {
     match row.get(key) {
         Some(Value::Number(number)) => number
@@ -803,8 +742,6 @@ fn number(row: &Value, key: &str) -> u64 {
     }
 }
 
-/// Columns for the projection test, excluding the `body` filter. The two for `openobserve sessions`
-/// and the two for `openobserve answers` have tests of their own.
 #[cfg(test)]
 pub(crate) fn planned_columns() -> Vec<&'static str> {
     vec![
@@ -850,17 +787,11 @@ mod tests {
         planned_columns, sessions_sql, trace_sql, turns_sql, usage_sql,
     };
 
-    /// Check the projected columns against the whole exclusion list.
-    ///
-    /// This is the mechanized form of #250's "the projection lists columns, it never `SELECT *`s":
-    /// a statement that grows a column fails here rather than shipping a leak.
     #[test]
     fn no_planned_statement_names_a_forbidden_column() {
         assert_eq!(first_forbidden(planned_columns()), None);
     }
 
-    /// `events` is the string a span's events are serialized into, and for dekopon that string is
-    /// the conversation. It must not appear in a projected statement.
     #[test]
     fn the_projected_statements_never_select_events_or_a_star() {
         let statements = [
@@ -905,8 +836,6 @@ mod tests {
         words(statement).filter(|word| is_forbidden(word)).collect()
     }
 
-    /// `openobserve answers` reads `events` through the cut and in no other way, and compares the
-    /// conversation without selecting it.
     #[test]
     fn conversation_answers_read_events_only_through_the_cut() {
         let sessions = conversation_sessions_sql("dekopon", "c0example", "");
@@ -942,8 +871,6 @@ mod tests {
         );
     }
 
-    /// The one read that may name a person compares the name and never selects it. The conversation
-    /// columns are selected to derive the key.
     #[test]
     fn person_sessions_select_only_the_conversation_columns() {
         let traces = person_traces_sql("dekopon", "alice");
@@ -961,7 +888,7 @@ mod tests {
         assert!(sessions.len() < 16 * 1024, "{}", sessions.len());
     }
 
-    /// Pinned, because a check that remembers a key across releases compares it to this one.
+    // Pinned, because a check that remembers a key across releases compares it to this one.
     #[test]
     fn a_conversation_key_is_stable_and_absent_when_none_was_recorded() {
         use serde_json::{Value, json};
@@ -987,7 +914,6 @@ mod tests {
         assert_eq!(conversation_key(&json!({})), None);
     }
 
-    /// The agent id reaches the statement as a quoted literal and nothing else.
     #[test]
     fn an_agent_id_with_a_quote_cannot_close_the_literal() {
         let statement = sessions_sql("dekopon", "review'er");
@@ -1042,7 +968,6 @@ mod tests {
         assert_eq!(statement.matches("sum(").count(), 5);
     }
 
-    /// 50 trace ids is the fan-in ceiling; the statement fits inside 16 KiB.
     #[test]
     fn the_widest_turn_statement_fits_inside_max_request_bytes() {
         let traces: Vec<String> = (0..50).map(|index| format!("{index:032x}")).collect();

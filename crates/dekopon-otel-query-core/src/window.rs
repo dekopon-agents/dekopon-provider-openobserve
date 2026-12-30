@@ -1,30 +1,15 @@
-//! `--since`, parsed once and capped once.
-//!
-//! Every word takes a window and the provider bounds it itself, because `ExecutionConstraints` is
-//! `deny_unknown_fields` and a query-window key would be tree growth in dekopon for a bound only
-//! this provider needs. The row-read cap is 24 hours; aggregates never accept a caller-supplied
-//! window and instead use the fixed five-minute interval.
-
 use std::fmt;
 
-/// The largest window any word will accept, in seconds.
 pub const MAX_WINDOW_SECONDS: u64 = 24 * 60 * 60;
-/// The largest window `openobserve search` will accept, in seconds.
 pub const MAX_SEARCH_WINDOW_SECONDS: u64 = 7 * 24 * 60 * 60;
-/// Non-agent-widenable interval for aggregate views.
 pub const AGGREGATE_WINDOW_SECONDS: u64 = 300;
 
-/// The smallest window worth a request.
 pub const MIN_WINDOW_SECONDS: u64 = 1;
 
-/// Why a `--since` value was refused.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WindowError {
-    /// The value did not parse as `<integer><unit>`.
     Malformed(String),
-    /// The value parsed but exceeded the word's cap.
     TooLong { seconds: u64, maximum: u64 },
-    /// The value parsed to zero.
     TooShort,
 }
 
@@ -45,11 +30,6 @@ impl fmt::Display for WindowError {
     }
 }
 
-/// A closed time window, resolved against the clock the caller supplied.
-///
-/// Microseconds, because that is the unit OpenObserve's `_search` takes for `start_time` and
-/// `end_time` and the unit a Jaeger-compatible backend takes too. Storing them resolved rather than
-/// as "24h ago" is what makes a plan deterministic under test: the fixtures assert exact integers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Window {
     start_us: u64,
@@ -57,7 +37,6 @@ pub struct Window {
 }
 
 impl Window {
-    /// Builds a window ending at `now_us` and reaching `seconds` back.
     #[must_use]
     pub fn ending_at(now_us: u64, seconds: u64) -> Self {
         Self {
@@ -66,25 +45,21 @@ impl Window {
         }
     }
 
-    /// Builds a window with an explicit inclusive start and exclusive end.
     #[must_use]
     pub fn between(start_us: u64, end_us: u64) -> Self {
         Self { start_us, end_us }
     }
 
-    /// Inclusive start, microseconds since the Unix epoch.
     #[must_use]
     pub fn start_us(&self) -> u64 {
         self.start_us
     }
 
-    /// Exclusive end, microseconds since the Unix epoch.
     #[must_use]
     pub fn end_us(&self) -> u64 {
         self.end_us
     }
 
-    /// The window as the `{"since":…,"until":…}` object every output shape carries.
     #[must_use]
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
@@ -94,11 +69,6 @@ impl Window {
     }
 }
 
-/// Parses `<integer><unit>` into seconds and applies the word's cap.
-///
-/// Deliberately not a general duration parser: no fractions, no compound `1h30m`, no unit beyond
-/// `s`/`m`/`h`/`d`. A model that types something else gets a usage error naming the four units,
-/// which is a shorter road to a working call than a parser that quietly accepts `1.5h`.
 pub fn parse_since(value: &str, maximum: u64) -> Result<u64, WindowError> {
     let malformed = || WindowError::Malformed(value.to_owned());
     let (digits, unit) = value.split_at(value.len().saturating_sub(1));
@@ -156,7 +126,6 @@ mod tests {
         }
     }
 
-    /// The cap is the provider's own: 24h passes, 31d and 721h are refused.
     #[test]
     fn twenty_four_hours_is_the_ceiling_and_zero_is_the_floor() {
         assert_eq!(parse_since("24h"), Ok(MAX_WINDOW_SECONDS));
@@ -182,7 +151,6 @@ mod tests {
         );
     }
 
-    /// Microsecond arithmetic, exactly: this is what ends up in the request body.
     #[test]
     fn the_window_resolves_to_microseconds() {
         let window = Window::ending_at(1_789_000_000_000_000, 86_400);
@@ -191,7 +159,6 @@ mod tests {
         assert_eq!(window.end_us() - window.start_us(), 86_400_000_000);
     }
 
-    /// A clock that has not been set yet must not underflow into the far future.
     #[test]
     fn a_window_longer_than_the_clock_saturates_at_the_epoch() {
         assert_eq!(Window::ending_at(1_000, 86_400).start_us(), 0);

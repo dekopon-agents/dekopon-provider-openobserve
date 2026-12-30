@@ -1,12 +1,5 @@
-# One repository, two crates, because #250's Backends section decided that shape: a backend-neutral
-# core that owns the command-word grammar, the window cap, the dekopon column projection, the
-# output fitting, and the output serializers; and one component per backend that implements `plan`
-# and `fold` against it. OpenObserve is the first backend. A later `dekopon-provider-quickwit`
-# depends on the core crate rather than forking it.
-#
-# The core crate is not published to crates.io today. Nothing outside this workspace consumes it
-# yet, and a published crate with no consumer is a maintenance claim nobody asked for. When the
-# second backend gets its own repository, that is the change that makes publishing it earn its keep.
+# Two crates, so that a second store can reuse the grammar, the window cap and the output shapes.
+# The core isn't published, because nothing outside this workspace uses it.
 [workspace]
 resolver = "3"
 members = ["crates/dekopon-otel-query-core", "crates/dekopon-openobserve-provider"]
@@ -20,13 +13,7 @@ repository = "https://github.com/dekopon-agents/dekopon-provider-openobserve"
 
 [workspace.dependencies]
 clap = { version = "=4.6.6", features = ["derive"] }
-# Exact crates.io pins, never a branch: a `branch =` dependency resolves by fetching the ref, so
-# deleting the branch upstream breaks every cold build. SDK 0.34.0 owns the typed
-# provider@0.4.0 export, stdio streams, HTTP, clock and settings imports.
-# The wall clock is a host import, not a guest guess: every word resolves an absolute
-# `start_time`/`end_time` in microseconds, and a component has no clock of its own. It is
-# readable during `invoke` only — `describe` and `run-command` are pure by contract and the
-# broker host traps a component that reads it from either.
+# Exact pins, never a branch: deleting a branch upstream breaks every cold build.
 dekopon-provider-sdk = "=0.106.0"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.157"

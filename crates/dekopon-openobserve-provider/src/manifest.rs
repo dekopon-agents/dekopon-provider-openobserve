@@ -1,4 +1,3 @@
-//! Closed input schemas derived by the SDK from these typed capability inputs.
 use dekopon_otel_query_core::fit::{
     DEFAULT_MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES_CEILING, MIN_OUTPUT_BYTES,
 };
@@ -33,7 +32,6 @@ fn scope_properties(row: bool) -> serde_json::Map<String, Value> {
 fn schema(properties: serde_json::Map<String, Value>, required: &[&str]) -> Value {
     json!({"type":"object", "required": required, "additionalProperties": false, "properties": properties})
 }
-/// Caller-written SQL schema.
 pub(crate) fn search_schema() -> Value {
     let mut properties = scope_properties(false);
     properties.insert(
@@ -57,7 +55,6 @@ pub(crate) fn search_schema() -> Value {
     );
     schema(properties, &["sql", "sinceSeconds"])
 }
-/// Projected trace query schema.
 pub(crate) fn trace_schema() -> Value {
     let mut properties = scope_properties(true);
     properties.insert(
@@ -73,7 +70,6 @@ pub(crate) fn trace_schema() -> Value {
     );
     schema(properties, &["traceId", "sinceSeconds"])
 }
-/// Fixed agent aggregate schema.
 pub(crate) fn agent_stats_schema() -> Value {
     let mut properties = scope_properties(false);
     properties.insert("agent".into(), json!({
@@ -83,7 +79,6 @@ pub(crate) fn agent_stats_schema() -> Value {
     }));
     schema(properties, &["agent"])
 }
-/// One person's finished sessions schema.
 pub(crate) fn person_sessions_schema() -> Value {
     let mut properties = scope_properties(true);
     properties.insert("person".into(), json!({
@@ -93,9 +88,7 @@ pub(crate) fn person_sessions_schema() -> Value {
     }));
     schema(properties, &["person", "sinceSeconds"])
 }
-/// One conversation's answers schema.
 pub(crate) fn conversation_answers_schema() -> Value {
-    // Printable ASCII without space, quotes or backslash.
     let id = r"[!#-&(-\[\]-~]";
     let mut properties = scope_properties(true);
     properties.insert("conversation".into(), json!({
@@ -110,7 +103,6 @@ pub(crate) fn conversation_answers_schema() -> Value {
     }));
     schema(properties, &["conversation", "sinceSeconds"])
 }
-/// Broker row and aggregate input schemas.
 pub(crate) fn broker_schema(views: &[&str], grouped: bool) -> Value {
     let mut properties = scope_properties(!grouped);
     properties.insert("view".into(), json!({"type":"string", "enum": views}));
