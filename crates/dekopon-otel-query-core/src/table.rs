@@ -253,8 +253,8 @@ mod tests {
 
     #[test]
     fn a_table_of_about_fourteen_hundred_bytes_fits_a_one_kib_budget() {
-        let rows: Vec<_> = (0..20).map(|index| json!({"operation":"prompt.model_turn", "trace":format!("{index:032x}"), "tokens":123456789})).collect();
-        let value = json!({"rows":rows,"total":20,"returned":20,"truncated":false,"omittedRows":0});
+        let rows: Vec<_> = (0..22).map(|index| json!({"operation":"prompt.step", "trace":format!("{index:032x}"), "tokens":123456789})).collect();
+        let value = json!({"rows":rows,"total":22,"returned":22,"truncated":false,"omittedRows":0});
         let natural = render(&value);
         assert!((1300..1500).contains(&natural.len()), "{}", natural.len());
         let fitted = render_fitted(value, 1024);
@@ -295,8 +295,8 @@ mod tests {
     fn a_rows_envelope_becomes_a_fixed_width_table_with_a_footer() {
         let table = render(&json!({
             "rows": [
-                {"trace_id": "0af7651916cd43dd8448eb211c80319c", "operation_name": "gateway.session", "duration_ms": 41},
-                {"trace_id": "1bf7651916cd43dd8448eb211c80319d", "operation_name": "prompt.model_turn", "duration_ms": 2140}
+                {"trace_id": "0af7651916cd43dd8448eb211c80319c", "operation_name": "gateway.turn", "duration_ms": 41},
+                {"trace_id": "1bf7651916cd43dd8448eb211c80319d", "operation_name": "prompt.step", "duration_ms": 2140}
             ],
             "returned": 2,
             "total": 2,
@@ -309,14 +309,11 @@ mod tests {
             ["duration_ms", "operation_name", "trace_id"]
         );
         assert!(lines[1].starts_with("---"), "{table}");
-        assert!(lines[2].contains("gateway.session"), "{table}");
-        assert_eq!(
-            lines[2].find("gateway.session"),
-            lines[3].find("prompt.model_turn")
-        );
+        assert!(lines[2].contains("gateway.turn"), "{table}");
+        assert_eq!(lines[2].find("gateway.turn"), lines[3].find("prompt.step"));
         assert_eq!(
             lines[0].find("operation_name"),
-            lines[2].find("gateway.session")
+            lines[2].find("gateway.turn")
         );
         assert_eq!(lines.last().copied(), Some("-- 2 of 2 rows"));
     }
@@ -352,12 +349,12 @@ mod tests {
     fn an_object_shape_becomes_a_two_column_table_of_flattened_paths() {
         let table = render(&json!({
             "agent": "reviewer",
-            "turns": {"count": 41, "durationMs": {"p50": 2140, "p95": 9800}},
+            "steps": {"count": 41, "durationMs": {"p50": 2140, "p95": 9800}},
             "capabilities": {"gh.pull-request.read": 17},
             "truncated": true
         }));
         assert!(table.contains("agent"), "{table}");
-        assert!(table.contains("turns.durationMs.p95"), "{table}");
+        assert!(table.contains("steps.durationMs.p95"), "{table}");
         assert!(
             table.contains("capabilities.gh.pull-request.read"),
             "{table}"

@@ -369,7 +369,7 @@ capability!(
 capability!(
     AgentStats,
     "agent-stats",
-    "One agent's fixed five-minute sessions, turns, and decisions",
+    "One agent's fixed five-minute sessions, steps, and decisions",
     Low,
     AgentInput
 );
@@ -547,7 +547,7 @@ mod tests {
         let text = help_text(&["--help"]);
         assert!(text.len() < 2048, "{} bytes", text.len());
         for (command, detail) in [
-            ("openobserve stats", "sessions, turns and decisions"),
+            ("openobserve stats", "sessions, steps and decisions"),
             ("openobserve sessions", "finished sessions"),
             ("openobserve answers", "answers and tool calls"),
             ("openobserve trace", "spans"),
@@ -597,6 +597,7 @@ mod tests {
                 }
                 if action == "stats" {
                     assert!(stdout.contains("openobserve.agent-stats"), "{stdout}");
+                    assert!(stdout.contains("steps"), "{stdout}");
                 }
             }
         }
@@ -956,7 +957,7 @@ mod tests {
     fn session_span(trace: u32, channel: &str, thread: &str, started: u64, ended: u64) -> Value {
         json!({
             "trace_id": format!("{trace:032x}"),
-            "operation_name": "gateway.session",
+            "operation_name": "gateway.turn",
             "agent": "reviewer",
             "conversation_id": channel,
             "conversation_thread": thread,
@@ -1010,6 +1011,7 @@ mod tests {
                 })
                 .collect()
         } else {
+            assert!(sql.contains("operation_name = 'gateway.turn'"), "{sql}");
             recorded
                 .filter(|session| sql.contains(&format!("'{:032x}'", session.trace)))
                 .map(|session| {
@@ -1167,7 +1169,7 @@ mod tests {
     const PROMPT: &str = "PROMPT-TEXT";
     const TOOL_OUTPUT: &str = "TOOL-OUTPUT";
 
-    struct Turn {
+    struct Step {
         trace: u32,
         number: u32,
         started: u64,
@@ -1175,7 +1177,7 @@ mod tests {
         said: Option<(&'static str, Vec<(&'static str, String)>)>,
     }
 
-    impl Turn {
+    impl Step {
         fn new(trace: u32, number: u32, started: u64) -> Self {
             Self {
                 trace,
@@ -1212,7 +1214,7 @@ mod tests {
                 let calls = json!(json!(calls).to_string());
                 let answer = json!(answer);
                 events.push_str(&format!(
-                    r#",{{"name":"agent.model.answer","tool_calls":{calls},"_timestamp":1,"answer":{answer}}},{{"name":"accounting.model.turn","outcome":"succeeded"}}"#
+                    r#",{{"name":"agent.model.answer","tool_calls":{calls},"_timestamp":1,"answer":{answer}}},{{"name":"accounting.step","outcome":"succeeded"}}"#
                 ));
             }
             events.push(']');
@@ -1224,16 +1226,16 @@ mod tests {
     // that relies on store order.
     struct Conversations {
         sessions: Vec<Value>,
-        turns: Vec<Turn>,
+        steps: Vec<Step>,
         calls: Vec<Value>,
         answered_bytes: usize,
     }
 
     impl Conversations {
-        fn new(sessions: Vec<Value>, turns: Vec<Turn>) -> Self {
+        fn new(sessions: Vec<Value>, steps: Vec<Step>) -> Self {
             Self {
                 sessions,
-                turns,
+                steps,
                 calls: Vec::new(),
                 answered_bytes: 0,
             }
@@ -1251,7 +1253,7 @@ mod tests {
                 rows.truncate(size);
                 rows.reverse();
             };
-            let answer = if sql.contains("operation_name = 'gateway.session'") {
+            let answer = if sql.contains("operation_name = 'gateway.turn'") {
                 let mut spans: Vec<Value> = self
                     .sessions
                     .iter()
@@ -1268,35 +1270,32 @@ mod tests {
                 newest(&mut spans, "end_time");
                 found(spans.iter().map(|span| select(&sql, span)).collect())
             } else {
-                assert!(
-                    sql.contains("operation_name = 'prompt.model_turn'"),
-                    "{sql}"
-                );
+                assert!(sql.contains("operation_name = 'prompt.step'"), "{sql}");
                 let marker = r#"{"name":"agent.model.answer""#;
                 let cut = format!(
                     "CASE WHEN strpos(events, '{marker}') > 0 THEN substr(events, strpos(events, '{marker}')) END AS answered"
                 );
-                let mut turns: Vec<Value> = self
-                    .turns
+                let mut steps: Vec<Value> = self
+                    .steps
                     .iter()
-                    .filter(|turn| sql.contains(&format!("'{:032x}'", turn.trace)))
-                    .map(|turn| {
-                        let events = turn.events();
+                    .filter(|step| sql.contains(&format!("'{:032x}'", step.trace)))
+                    .map(|step| {
+                        let events = step.events();
                         let answered = if sql.contains(&cut) {
                             events.find(marker).map(|at| events[at..].to_owned())
                         } else {
                             Some(events)
                         };
                         json!({
-                            "trace_id": format!("{:032x}", turn.trace),
-                            "start_time": (NOW - turn.started * 1_000_000) * 1_000,
-                            "model_turn": turn.number.to_string(),
+                            "trace_id": format!("{:032x}", step.trace),
+                            "start_time": (NOW - step.started * 1_000_000) * 1_000,
+                            "step_number": step.number.to_string(),
                             "answered": answered,
                         })
                     })
                     .collect();
-                newest(&mut turns, "start_time");
-                found(turns.into_iter().map(Some).collect())
+                newest(&mut steps, "start_time");
+                found(steps.into_iter().map(Some).collect())
             };
             self.answered_bytes += answer.body.len();
             answer
@@ -1322,10 +1321,10 @@ mod tests {
                 session_span(3, CHANNEL, ONE, 500, 400),
             ],
             vec![
-                Turn::new(1, 1, 890).said("first answer", &[]),
-                Turn::new(2, 1, 690).said("other answer", &[("other.tool", "{}")]),
-                Turn::new(3, 1, 490).said("", &[("gh.read", r#"{"number":7}"#)]),
-                Turn::new(3, 2, 450).said("second answer", &[]),
+                Step::new(1, 1, 890).said("first answer", &[]),
+                Step::new(2, 1, 690).said("other answer", &[("other.tool", "{}")]),
+                Step::new(3, 1, 490).said("", &[("gh.read", r#"{"number":7}"#)]),
+                Step::new(3, 2, 450).said("second answer", &[]),
             ],
         )
     }
@@ -1385,23 +1384,23 @@ mod tests {
     }
 
     #[test]
-    fn a_message_of_many_turns_gives_the_last_answer_and_every_tool_call_in_order() {
-        // Eleven turns, so that turn 10 and turn 2 sort differently as text.
+    fn a_message_of_many_steps_gives_the_last_answer_and_every_tool_call_in_order() {
+        // Eleven steps, so that step 10 and step 2 sort differently as text.
         let arguments: Vec<String> = (1..=11)
-            .map(|turn| format!(r#"{{"turn":{turn}}}"#))
+            .map(|step| format!(r#"{{"step":{step}}}"#))
             .collect();
-        let mut turns: Vec<Turn> = (1..=11_u32)
+        let mut steps: Vec<Step> = (1..=11_u32)
             .map(|number| {
                 let arguments = arguments[number as usize - 1].as_str();
-                Turn::new(1, number, 900 - u64::from(number)).said(
+                Step::new(1, number, 900 - u64::from(number)).said(
                     "working on it",
                     &[("a.read", arguments), ("b.read", arguments)],
                 )
             })
             .collect();
-        turns.push(Turn::new(1, 12, 880).said("done", &[]));
+        steps.push(Step::new(1, 12, 880).said("done", &[]));
         let sessions = vec![session_span(1, CHANNEL, ONE, 900, 800)];
-        let mut store = Conversations::new(sessions, turns);
+        let mut store = Conversations::new(sessions, steps);
         let answer = store.read(ONE);
         assert_eq!(answer["rows"][0]["answer"], "done");
         let expected: Vec<Value> = arguments
@@ -1412,7 +1411,7 @@ mod tests {
             .collect();
         assert_eq!(answer["rows"][0]["toolCalls"], json!(expected));
 
-        store.turns.push(Turn::new(1, 13, 870));
+        store.steps.push(Step::new(1, 13, 870));
         let answer = store.read(ONE);
         assert!(answer["rows"][0]["answer"].is_null(), "{answer}");
         assert_eq!(answer["rows"][0]["toolCalls"], json!(expected));
@@ -1420,20 +1419,20 @@ mod tests {
 
     #[test]
     fn a_long_prompt_is_neither_fetched_nor_shown() {
-        let mut turns = vec![
-            Turn::new(1, 1, 890).said("", &[("gh.read", r#"{"number":7}"#)]),
-            Turn::new(1, 2, 880).said("short answer", &[]),
-            Turn::new(2, 1, 490),
+        let mut steps = vec![
+            Step::new(1, 1, 890).said("", &[("gh.read", r#"{"number":7}"#)]),
+            Step::new(1, 2, 880).said("short answer", &[]),
+            Step::new(2, 1, 490),
         ];
-        for turn in &mut turns {
-            turn.prompt = format!("{PROMPT} {} {TOOL_OUTPUT}", "x".repeat(500 * 1024));
-            assert!(turn.events().len() > 500 * 1024);
+        for step in &mut steps {
+            step.prompt = format!("{PROMPT} {} {TOOL_OUTPUT}", "x".repeat(500 * 1024));
+            assert!(step.events().len() > 500 * 1024);
         }
         let sessions = vec![
             session_span(1, CHANNEL, ONE, 900, 800),
             session_span(2, CHANNEL, ONE, 500, 400),
         ];
-        let mut store = Conversations::new(sessions, turns);
+        let mut store = Conversations::new(sessions, steps);
         let answer = store.read(ONE);
         assert!(store.answered_bytes < 4 * 1024, "{}", store.answered_bytes);
         assert!(answer["rows"][0]["answer"].is_null());
@@ -1450,11 +1449,11 @@ mod tests {
             session_span(1, CHANNEL, ONE, 7_200, 3_599),
             session_span(2, CHANNEL, ONE, 7_200, 3_601),
         ];
-        let turns = vec![
-            Turn::new(1, 1, 7_100).said("kept", &[]),
-            Turn::new(2, 1, 7_100).said("too old", &[]),
+        let steps = vec![
+            Step::new(1, 1, 7_100).said("kept", &[]),
+            Step::new(2, 1, 7_100).said("too old", &[]),
         ];
-        let mut store = Conversations::new(sessions, turns);
+        let mut store = Conversations::new(sessions, steps);
         let answer = store.read(ONE);
         assert_eq!(listed(&answer), [1]);
         assert_eq!(answer["rows"][0]["answer"], "kept");
@@ -1472,7 +1471,7 @@ mod tests {
     }
 
     #[test]
-    fn more_messages_or_turns_than_one_read_takes_is_reported_truncated() {
+    fn more_messages_or_steps_than_one_read_takes_is_reported_truncated() {
         for (messages, truncated) in [(200, false), (201, true)] {
             let sessions = (1..=messages)
                 .map(|trace| {
@@ -1491,12 +1490,12 @@ mod tests {
                 session_span(1, CHANNEL, ONE, 3_000, 2_000),
                 session_span(2, CHANNEL, ONE, 1_900, 1_000),
             ];
-            let turns = (1..=older)
-                .map(|number| Turn::new(1, number, 2_900 - u64::from(number)))
-                .chain((1..=600).map(|number| Turn::new(2, number, 1_800 - u64::from(number))))
-                .map(|turn| turn.said("ok", &[]))
+            let steps = (1..=older)
+                .map(|number| Step::new(1, number, 2_900 - u64::from(number)))
+                .chain((1..=600).map(|number| Step::new(2, number, 1_800 - u64::from(number))))
+                .map(|step| step.said("ok", &[]))
                 .collect();
-            let answer = Conversations::new(sessions, turns).read(ONE);
+            let answer = Conversations::new(sessions, steps).read(ONE);
             assert_eq!(listed(&answer), rows);
             assert_eq!(answer["truncated"], older == 401);
             assert_eq!(answer["total"].is_null(), older == 401);
@@ -1511,10 +1510,10 @@ mod tests {
             r#"{"name":"agent.model.answer","answer":"cut sho"#,
             r#"{"name":"agent.model.answer","answer":"x","tool_calls":"[{"}]"#,
         ] {
-            let turns = json!({"hits":[{"trace_id":trace,"start_time":NOW,"answered":answered}]})
+            let steps = json!({"hits":[{"trace_id":trace,"start_time":NOW,"answered":answered}]})
                 .to_string();
             let input = json!({"conversation":CHANNEL,"thread":ONE,"sinceSeconds":3600});
-            let (result, _) = capture("conversation-answers", input, &[&sessions, &turns]);
+            let (result, _) = capture("conversation-answers", input, &[&sessions, &steps]);
             let error = result.expect_err("unreadable");
             assert_eq!(error.code, "upstream-failure");
             assert!(error.message.contains(&trace), "{error}");
@@ -1570,43 +1569,44 @@ mod tests {
     }
 
     #[test]
-    fn stats_do_not_claim_turn_outcomes_they_cannot_measure() {
+    fn stats_do_not_claim_step_outcomes_they_cannot_measure() {
         let sessions = r#"{"hits":[{"trace_id":"00000000000000000000000000000001"}],"total":1}"#;
-        let turns = include_str!("../tests/fixtures/agent-turns.json");
+        let steps = include_str!("../tests/fixtures/agent-steps.json");
         let empty = r#"{"hits":[],"total":0}"#;
         let (answer, _) = capture(
             "agent-stats",
             json!({"agent":"reviewer"}),
-            &[sessions, turns, empty],
+            &[sessions, steps, empty],
         );
         let answer = answer.unwrap();
-        assert_eq!(answer["turns"]["count"], 41);
-        assert!(answer["turns"]["succeeded"].is_null());
-        assert!(answer["turns"]["failed"].is_null());
+        assert_eq!(answer["steps"]["count"], 41);
+        assert!(answer["steps"]["succeeded"].is_null());
+        assert!(answer["steps"]["failed"].is_null());
     }
 
     #[test]
-    fn stats_include_a_retry_without_counting_an_extra_turn() {
+    fn stats_include_a_retry_without_counting_an_extra_step() {
         let sessions = r#"{"hits":[{"trace_id":"00000000000000000000000000000001"}],"total":1}"#;
-        let turns = r#"{"hits":[{"turns":2,"p50":200000.0,"p95":300000.0,
+        let steps = r#"{"hits":[{"steps":2,"p50":200000.0,"p95":300000.0,
             "input_tokens":140,"cached_input_tokens":25,"output_tokens":30,
             "reasoning_output_tokens":7,"total_tokens":170}],"total":1}"#;
         let (answer, bodies) = capture(
             "agent-stats",
             json!({"agent":"test"}),
-            &[sessions, turns, r#"{"hits":[],"total":0}"#],
+            &[sessions, steps, r#"{"hits":[],"total":0}"#],
         );
         assert_eq!(bodies.len(), 3);
         let sql = bodies[1]["query"]["sql"].as_str().unwrap();
+        assert!(sql.contains("operation_name = 'prompt.step'"), "{sql}");
         assert!(sql.contains("operation_name = 'model.complete'"), "{sql}");
         let answer = answer.unwrap();
-        assert_eq!(answer["turns"]["count"], 2);
-        assert_eq!(answer["turns"]["durationMs"], json!({"p50":200,"p95":300}));
+        assert_eq!(answer["steps"]["count"], 2);
+        assert_eq!(answer["steps"]["durationMs"], json!({"p50":200,"p95":300}));
         assert_eq!(
             answer["tokens"],
             json!({
-                "input": 60 + 80, "cachedInput": 10 + 15, "output": 12 + 18,
-                "reasoningOutput": 3 + 4, "total": 72 + 98
+                "input": 40 + 20 + 80, "cachedInput": 8 + 2 + 15, "output": 10 + 2 + 18,
+                "reasoningOutput": 2 + 1 + 4, "total": 50 + 22 + 98
             })
         );
     }
@@ -1664,14 +1664,17 @@ mod tests {
     fn stats_with_sessions_use_three_requests_and_null_sums_fold_to_zero() {
         let empty = r#"{"hits":[],"total":0}"#;
         let sessions = r#"{"hits":[{"trace_id":"00000000000000000000000000000001"}],"total":1}"#;
-        let turns = r#"{"hits":[{"turns":0,"input_tokens":null,"cached_input_tokens":null,"output_tokens":null,"reasoning_output_tokens":null,"total_tokens":null,"p50":null,"p95":null}],"total":1}"#;
+        let steps = r#"{"hits":[{"steps":0,"input_tokens":null,"cached_input_tokens":null,"output_tokens":null,"reasoning_output_tokens":null,"total_tokens":null,"p50":null,"p95":null}],"total":1}"#;
         for (first, answers, expected) in [
-            (sessions, vec![sessions, turns, empty], 3),
+            (sessions, vec![sessions, steps, empty], 3),
             (empty, vec![empty, empty], 2),
         ] {
             let (answer, bodies) = capture("agent-stats", json!({"agent":"reviewer"}), &answers);
             let answer = answer.expect("null aggregates are valid");
             assert_eq!(bodies.len(), expected, "{first}");
+            let sql = bodies[0]["query"]["sql"].as_str().unwrap();
+            assert!(sql.contains("operation_name = 'gateway.turn'"), "{sql}");
+            assert_eq!(answer["steps"]["count"], 0);
             if expected == 3 {
                 assert_eq!(bodies[1]["query"]["size"], 1);
             }
@@ -1679,7 +1682,7 @@ mod tests {
                 answer["tokens"],
                 json!({"input":0,"cachedInput":0,"output":0,"reasoningOutput":0,"total":0})
             );
-            assert_eq!(answer["turns"]["durationMs"], json!({"p50":0,"p95":0}));
+            assert_eq!(answer["steps"]["durationMs"], json!({"p50":0,"p95":0}));
         }
     }
 
