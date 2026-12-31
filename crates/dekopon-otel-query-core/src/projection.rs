@@ -111,7 +111,7 @@ mod tests {
             "gen_ai_usage_output_tokens",
             "gen_ai_usage_reasoning_output_tokens",
             "usage_total_tokens",
-            "model_turn",
+            "step_number",
             "conversation_turns",
             "artifact_sha256",
             "capabilities",

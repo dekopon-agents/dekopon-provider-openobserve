@@ -1,4 +1,4 @@
-// Agent identity lives on `gateway.session` and token usage on `model.complete`, so resolve session
+// Agent identity lives on `gateway.turn` and token usage on `model.complete`, so resolve turn
 // trace IDs first to avoid depending on the deployed store's DataFusion subquery support.
 
 use dekopon_provider_sdk::provider::{HttpError, Request, Response};
@@ -9,7 +9,7 @@ use crate::query::{Query, QueryError};
 pub const MAX_STEPS: usize = 4;
 
 pub trait Backend {
-    // Takes the answers so far because an agent is named on its session span and the tokens are on
+    // Takes the answers so far because an agent is named on its turn span and the tokens are on
     // spans beneath it; one subquery would bet on SQL features a store may lack.
     fn plan(&self, query: &Query, prior: &[Response]) -> Result<Option<Request>, QueryError>;
 

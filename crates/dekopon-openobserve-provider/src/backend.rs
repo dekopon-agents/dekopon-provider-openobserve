@@ -2,7 +2,7 @@ use dekopon_otel_query_core::backend::Backend;
 use dekopon_otel_query_core::fit::fit_rows;
 use dekopon_otel_query_core::output::{AgentStats, Latency, Tokens, agent_stats, broker_providers};
 use dekopon_otel_query_core::query::{
-    BrokerView, MAX_CONVERSATION_MESSAGES, MAX_CONVERSATION_TURNS, MAX_PERSON_TRACES, MAX_SESSIONS,
+    BrokerView, MAX_CONVERSATION_MESSAGES, MAX_CONVERSATION_STEPS, MAX_PERSON_TRACES, MAX_SESSIONS,
     Query, QueryError, Signal, quote_literal,
 };
 use dekopon_otel_query_core::window::Window;
@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 
 use crate::wire;
 
-const SESSION_SPAN: &str = "gateway.session";
-const TURN_SPAN: &str = "prompt.model_turn";
+const TURN_SPAN: &str = "gateway.turn";
+const STEP_SPAN: &str = "prompt.step";
 const CALL_SPAN: &str = "model.complete";
 const ANSWER_EVENT: &str = "agent.model.answer";
 // No prompt can imitate this: inside a JSON string every quote is escaped, so these bytes only ever
@@ -79,7 +79,7 @@ impl Backend for OpenObserve {
                 1 => {
                     let traces = trace_ids(&prior[0], MAX_SESSIONS)?;
                     if traces.is_empty() {
-                        // No sessions means no turns, and `IN ()` is not SQL; the decisions query
+                        // No sessions means no steps, and `IN ()` is not SQL; the decisions query
                         // still runs, because a denial needs no session.
                         return wire::search(
                             scope,
@@ -93,7 +93,7 @@ impl Backend for OpenObserve {
                     wire::search(
                         scope,
                         Signal::Traces,
-                        &turns_sql(&scope.stream, &traces),
+                        &steps_sql(&scope.stream, &traces),
                         window,
                         1,
                     )
@@ -157,7 +157,7 @@ impl Backend for OpenObserve {
                         Signal::Traces,
                         &answers_sql(&scope.stream, &messages),
                         self.session_window(query),
-                        MAX_CONVERSATION_TURNS + 1,
+                        MAX_CONVERSATION_STEPS + 1,
                     )
                     .map(Some)
                 }
@@ -265,7 +265,7 @@ impl Backend for OpenObserve {
                 {
                     let (rows, _) = wire::hits(response)?;
                     if let Some(row) = rows.first() {
-                        folded.turns = number(row, "turns");
+                        folded.steps = number(row, "steps");
                         folded.latency = Latency {
                             p50: number(row, "p50") / 1_000,
                             p95: number(row, "p95") / 1_000,
@@ -307,11 +307,11 @@ impl Backend for OpenObserve {
             }
             Query::ConversationAnswers(_) => {
                 let (rows, more) = match responses {
-                    [sessions, turns] => {
+                    [sessions, steps] => {
                         let (messages, more) =
                             conversation_messages(sessions, self.window(query).start_us())?;
-                        let (turns, _) = wire::hits(turns)?;
-                        let (rows, cut) = conversation_answers(messages, &turns)?;
+                        let (steps, _) = wire::hits(steps)?;
+                        let (rows, cut) = conversation_answers(messages, &steps)?;
                         (rows, more || cut)
                     }
                     _ => (Vec::new(), false),
@@ -375,7 +375,7 @@ fn sessions_sql(stream: &str, agent: &str) -> String {
     format!(
         "SELECT trace_id FROM \"{stream}\" WHERE operation_name = {} AND agent = {} \
          ORDER BY start_time DESC LIMIT {MAX_SESSIONS}",
-        quote_literal(SESSION_SPAN),
+        quote_literal(TURN_SPAN),
         quote_literal(agent)
     )
 }
@@ -390,14 +390,14 @@ fn person_traces_sql(stream: &str, person: &str) -> String {
     )
 }
 
-// The session spans of those traces. A span is exported when it closes, so each one has finished.
+// A turn span is exported when it closes, so each one has finished.
 fn finished_sessions_sql(stream: &str, traces: &[String]) -> String {
     let ids: Vec<String> = traces.iter().map(|id| quote_literal(id)).collect();
     format!(
         "SELECT trace_id, agent, conversation_id, conversation_thread, end_time FROM \"{stream}\" \
          WHERE operation_name = {} AND trace_id IN ({}) \
          ORDER BY end_time DESC, trace_id ASC LIMIT {}",
-        quote_literal(SESSION_SPAN),
+        quote_literal(TURN_SPAN),
         ids.join(", "),
         MAX_PERSON_TRACES + 1
     )
@@ -410,7 +410,7 @@ fn conversation_sessions_sql(stream: &str, conversation: &str, thread: &str) -> 
         "SELECT trace_id, agent, start_time, end_time FROM \"{stream}\" \
          WHERE operation_name = {} AND conversation_id = {} AND conversation_thread = {} \
          ORDER BY end_time DESC, trace_id ASC LIMIT {}",
-        quote_literal(SESSION_SPAN),
+        quote_literal(TURN_SPAN),
         quote_literal(conversation),
         quote_literal(thread),
         MAX_CONVERSATION_MESSAGES + 1
@@ -418,7 +418,7 @@ fn conversation_sessions_sql(stream: &str, conversation: &str, thread: &str) -> 
 }
 
 // Cut in the store, because the prompts before the answer can be hundreds of kilobytes; without the
-// `CASE`, a turn with no answer would give the whole string.
+// `CASE`, a step with no answer would give the whole string.
 fn answer_cut() -> String {
     let start = quote_literal(ANSWER_EVENT_START);
     format!(
@@ -426,7 +426,7 @@ fn answer_cut() -> String {
     )
 }
 
-// A turn without an answer is a row too, because an earlier turn's answer is not the message's
+// A step without an answer is a row too, because an earlier step's answer is not the message's
 // final answer.
 fn answers_sql(stream: &str, messages: &[Message]) -> String {
     let ids: Vec<String> = messages
@@ -438,28 +438,28 @@ fn answers_sql(stream: &str, messages: &[Message]) -> String {
          WHERE operation_name = {} AND trace_id IN ({}) \
          ORDER BY start_time DESC LIMIT {}",
         answer_cut(),
-        quote_literal(TURN_SPAN),
+        quote_literal(STEP_SPAN),
         ids.join(", "),
-        MAX_CONVERSATION_TURNS + 1
+        MAX_CONVERSATION_STEPS + 1
     )
 }
 
-// A retry adds a call but no turn, so leave the durations of other spans null or they move the
+// A retry adds a call but no step, so leave the durations of other spans null or they move the
 // percentiles.
-fn turns_sql(stream: &str, traces: &[String]) -> String {
+fn steps_sql(stream: &str, traces: &[String]) -> String {
     let ids: Vec<String> = traces.iter().map(|id| quote_literal(id)).collect();
-    let turn = quote_literal(TURN_SPAN);
+    let step = quote_literal(STEP_SPAN);
     let call = quote_literal(CALL_SPAN);
     format!(
-        "SELECT count(CASE WHEN operation_name = {turn} THEN 1 END) AS turns, \
+        "SELECT count(CASE WHEN operation_name = {step} THEN 1 END) AS steps, \
          sum(CASE WHEN operation_name = {call} THEN TRY_CAST(gen_ai_usage_input_tokens AS BIGINT) END) AS input_tokens, \
          sum(CASE WHEN operation_name = {call} THEN TRY_CAST(gen_ai_usage_cache_read_input_tokens AS BIGINT) END) AS cached_input_tokens, \
          sum(CASE WHEN operation_name = {call} THEN TRY_CAST(gen_ai_usage_output_tokens AS BIGINT) END) AS output_tokens, \
          sum(CASE WHEN operation_name = {call} THEN TRY_CAST(gen_ai_usage_reasoning_output_tokens AS BIGINT) END) AS reasoning_output_tokens, \
          sum(CASE WHEN operation_name = {call} THEN TRY_CAST(usage_total_tokens AS BIGINT) END) AS total_tokens, \
-         approx_percentile_cont(CASE WHEN operation_name = {turn} THEN duration END, 0.5) AS p50, \
-         approx_percentile_cont(CASE WHEN operation_name = {turn} THEN duration END, 0.95) AS p95 \
-         FROM \"{stream}\" WHERE operation_name IN ({turn}, {call}) AND trace_id IN ({}) LIMIT 1",
+         approx_percentile_cont(CASE WHEN operation_name = {step} THEN duration END, 0.5) AS p50, \
+         approx_percentile_cont(CASE WHEN operation_name = {step} THEN duration END, 0.95) AS p95 \
+         FROM \"{stream}\" WHERE operation_name IN ({step}, {call}) AND trace_id IN ({}) LIMIT 1",
         ids.join(", ")
     )
 }
@@ -564,20 +564,20 @@ fn conversation_messages(
     Ok((messages, more))
 }
 
-// Order by start, because the store keeps `model_turn` as text, where turn 10 comes before turn 2.
+// Order by start, because the store keeps `step_number` as text, where step 10 comes before step 2.
 fn conversation_answers(
     mut messages: Vec<Message>,
-    turns: &[Value],
+    steps: &[Value],
 ) -> Result<(Vec<Value>, bool), QueryError> {
-    let mut turns: Vec<(u64, &Value)> = turns
+    let mut steps: Vec<(u64, &Value)> = steps
         .iter()
-        .map(|turn| (number(turn, "start_time"), turn))
+        .map(|step| (number(step, "start_time"), step))
         .collect();
-    turns.sort_by_key(|(started_ns, _)| std::cmp::Reverse(*started_ns));
-    // The turns that were not read started no later than this one, so only a message that started
+    steps.sort_by_key(|(started_ns, _)| std::cmp::Reverse(*started_ns));
+    // The steps that were not read started no later than this one, so only a message that started
     // after it has all of its own.
-    let most = MAX_CONVERSATION_TURNS as usize;
-    let unread = turns.get(most).map(|(started_ns, _)| *started_ns);
+    let most = MAX_CONVERSATION_STEPS as usize;
+    let unread = steps.get(most).map(|(started_ns, _)| *started_ns);
     if let Some(unread) = unread {
         messages.retain(|message| message.started_ns > unread);
     }
@@ -585,10 +585,10 @@ fn conversation_answers(
     for message in messages {
         let mut answer = None;
         let mut calls = Vec::new();
-        for (_, turn) in turns.iter().rev().filter(|(_, turn)| {
-            turn.get("trace_id").and_then(Value::as_str) == Some(message.trace_id.as_str())
+        for (_, step) in steps.iter().rev().filter(|(_, step)| {
+            step.get("trace_id").and_then(Value::as_str) == Some(message.trace_id.as_str())
         }) {
-            let (said, called) = recorded_answer(turn).map_err(|error| {
+            let (said, called) = recorded_answer(step).map_err(|error| {
                 QueryError::upstream(format!(
                     "an answer recorded in trace {} could not be read: {error}",
                     message.trace_id
@@ -619,8 +619,8 @@ struct RecordedFunction {
     arguments: Value,
 }
 
-fn recorded_answer(turn: &Value) -> Result<(Option<String>, Vec<Value>), serde_json::Error> {
-    let Some(cut) = turn.get("answered").and_then(Value::as_str) else {
+fn recorded_answer(step: &Value) -> Result<(Option<String>, Vec<Value>), serde_json::Error> {
+    let Some(cut) = step.get("answered").and_then(Value::as_str) else {
         return Ok((None, Vec::new()));
     };
     let events: Vec<Value> = serde_json::from_str(&format!("[{cut}"))?;
@@ -784,7 +784,7 @@ mod tests {
     use super::{
         Message, answer_cut, answers_sql, boot_sql, conversation_key, conversation_sessions_sql,
         decisions_sql, denials_sql, finished_sessions_sql, loaded_providers_sql, person_traces_sql,
-        planned_columns, sessions_sql, trace_sql, turns_sql, usage_sql,
+        planned_columns, sessions_sql, steps_sql, trace_sql, usage_sql,
     };
 
     #[test]
@@ -797,7 +797,7 @@ mod tests {
         let statements = [
             trace_sql("dekopon", "0af7651916cd43dd8448eb211c80319c", 50),
             sessions_sql("dekopon", "reviewer"),
-            turns_sql("dekopon", &["0af7651916cd43dd8448eb211c80319c".to_owned()]),
+            steps_sql("dekopon", &["0af7651916cd43dd8448eb211c80319c".to_owned()]),
             decisions_sql("dekopon", "reviewer"),
             boot_sql("dekopon"),
             loaded_providers_sql("dekopon"),
@@ -858,10 +858,10 @@ mod tests {
                 ended_us: 0,
             })
             .collect();
-        let turns = answers_sql("dekopon", &messages);
-        assert!(turns.len() < 16 * 1024, "{}", turns.len());
-        let rest = turns.replace(&answer_cut(), "");
-        assert_ne!(rest, turns);
+        let steps = answers_sql("dekopon", &messages);
+        assert!(steps.len() < 16 * 1024, "{}", steps.len());
+        let rest = steps.replace(&answer_cut(), "");
+        assert_ne!(rest, steps);
         assert!(!rest.contains("events"), "{rest}");
         let (selected, _) = rest.split_once(" FROM ").expect("a FROM");
         assert_eq!(forbidden(selected), [""; 0]);
@@ -921,8 +921,8 @@ mod tests {
     }
 
     #[test]
-    fn the_turn_aggregate_scopes_by_every_session_trace_id() {
-        let statement = turns_sql(
+    fn the_step_aggregate_scopes_by_every_session_trace_id() {
+        let statement = steps_sql(
             "dekopon",
             &[
                 "0af7651916cd43dd8448eb211c80319c".to_owned(),
@@ -931,7 +931,7 @@ mod tests {
         );
         assert!(
             statement.ends_with(
-                "FROM \"dekopon\" WHERE operation_name IN ('prompt.model_turn', 'model.complete') \
+                "FROM \"dekopon\" WHERE operation_name IN ('prompt.step', 'model.complete') \
                  AND trace_id IN ('0af7651916cd43dd8448eb211c80319c', '1bf7651916cd43dd8448eb211c80319d') LIMIT 1"
             ),
             "{statement}"
@@ -939,13 +939,13 @@ mod tests {
     }
 
     #[test]
-    fn stats_count_and_time_turns_but_sum_each_model_attempt() {
-        let statement = turns_sql("dekopon", &["00000000000000000000000000000001".into()]);
-        let turn = "CASE WHEN operation_name = 'prompt.model_turn' THEN";
-        assert!(statement.contains(&format!("count({turn} 1 END) AS turns")));
+    fn stats_count_and_time_steps_but_sum_each_model_attempt() {
+        let statement = steps_sql("dekopon", &["00000000000000000000000000000001".into()]);
+        let step = "CASE WHEN operation_name = 'prompt.step' THEN";
+        assert!(statement.contains(&format!("count({step} 1 END) AS steps")));
         for (fraction, alias) in [("0.5", "p50"), ("0.95", "p95")] {
             assert!(statement.contains(&format!(
-                "approx_percentile_cont({turn} duration END, {fraction}) AS {alias}"
+                "approx_percentile_cont({step} duration END, {fraction}) AS {alias}"
             )));
         }
         for (column, alias) in [
@@ -969,9 +969,9 @@ mod tests {
     }
 
     #[test]
-    fn the_widest_turn_statement_fits_inside_max_request_bytes() {
+    fn the_widest_step_statement_fits_inside_max_request_bytes() {
         let traces: Vec<String> = (0..50).map(|index| format!("{index:032x}")).collect();
-        let statement = turns_sql("dekopon", &traces);
+        let statement = steps_sql("dekopon", &traces);
         assert!(statement.len() < 16 * 1024, "{}", statement.len());
     }
 

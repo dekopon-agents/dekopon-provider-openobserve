@@ -18,7 +18,7 @@ pub const MAX_SESSIONS: u32 = 50;
 pub const MAX_PERSON_TRACES: u32 = 200;
 // The same request-body budget as [`MAX_PERSON_TRACES`].
 pub const MAX_CONVERSATION_MESSAGES: u32 = 200;
-pub const MAX_CONVERSATION_TURNS: u32 = 1_000;
+pub const MAX_CONVERSATION_STEPS: u32 = 1_000;
 pub const MAX_GROUPS: u32 = 50;
 pub const DEFAULT_GROUPS: u32 = 20;
 

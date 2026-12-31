@@ -33,8 +33,8 @@ pub struct Tokens {
 
 #[derive(Clone, Debug, Default)]
 pub struct AgentStats {
-    pub turns: u64,
-    // Always `None`: dekopon records a turn's outcome only inside `events`, which this read never
+    pub steps: u64,
+    // Always `None`: dekopon records a step's outcome only inside `events`, which this read never
     // opens, and the span's status is `Unset` for a success and most failures alike.
     pub succeeded: Option<u64>,
     pub failed: Option<u64>,
@@ -58,9 +58,9 @@ pub fn agent_stats(
     object.insert("window".to_owned(), window.to_json());
     object.insert("sessions".to_owned(), json!(stats.sessions));
     object.insert(
-        "turns".to_owned(),
+        "steps".to_owned(),
         json!({
-            "count": stats.turns,
+            "count": stats.steps,
             "succeeded": stats.succeeded,
             "failed": stats.failed,
             "durationMs": {"p50": stats.latency.p50, "p95": stats.latency.p95},
@@ -162,7 +162,7 @@ mod tests {
             "reviewer",
             window(),
             &AgentStats {
-                turns: 41,
+                steps: 41,
                 succeeded: Some(39),
                 failed: Some(2),
                 latency: Latency {
@@ -187,24 +187,25 @@ mod tests {
         assert_eq!(value["agent"], "reviewer");
         assert_eq!(value["window"]["sinceUs"], 1_788_913_600_000_000_u64);
         assert_eq!(value["window"]["untilUs"], 1_789_000_000_000_000_u64);
-        assert_eq!(value["turns"]["count"], 41);
-        assert_eq!(value["turns"]["succeeded"], 39);
-        assert_eq!(value["turns"]["failed"], 2);
+        assert!(value.get("turns").is_none());
+        assert_eq!(value["steps"]["count"], 41);
+        assert_eq!(value["steps"]["succeeded"], 39);
+        assert_eq!(value["steps"]["failed"], 2);
 
         let unmeasured = agent_stats(
             "reviewer",
             window(),
             &AgentStats {
-                turns: 41,
+                steps: 41,
                 ..AgentStats::default()
             },
             64 * 1024,
         );
-        assert_eq!(unmeasured["turns"]["count"], 41);
-        assert!(unmeasured["turns"]["succeeded"].is_null());
-        assert!(unmeasured["turns"]["failed"].is_null());
-        assert_eq!(value["turns"]["durationMs"]["p50"], 2_140);
-        assert_eq!(value["turns"]["durationMs"]["p95"], 9_800);
+        assert_eq!(unmeasured["steps"]["count"], 41);
+        assert!(unmeasured["steps"]["succeeded"].is_null());
+        assert!(unmeasured["steps"]["failed"].is_null());
+        assert_eq!(value["steps"]["durationMs"]["p50"], 2_140);
+        assert_eq!(value["steps"]["durationMs"]["p95"], 9_800);
         assert_eq!(value["tokens"]["input"], 183_220);
         assert_eq!(value["tokens"]["cachedInput"], 121_004);
         assert_eq!(value["tokens"]["reasoningOutput"], 0);
