@@ -79,8 +79,7 @@ impl Backend for OpenObserve {
                 1 => {
                     let traces = trace_ids(&prior[0], MAX_SESSIONS)?;
                     if traces.is_empty() {
-                        // No sessions means no steps, and `IN ()` is not SQL; the decisions query
-                        // still runs, because a denial needs no session.
+                        // A denial can occur without a turn, so still query decisions.
                         return wire::search(
                             scope,
                             Signal::Logs,
@@ -249,18 +248,18 @@ impl Backend for OpenObserve {
                 ))
             }
             Query::AgentStats(stats) => {
-                let sessions = trace_ids(
+                let turns = trace_ids(
                     responses
                         .first()
                         .ok_or_else(|| QueryError::upstream("the store answered nothing"))?,
                     MAX_SESSIONS,
                 )?;
                 let mut folded = AgentStats {
-                    sessions: sessions.len() as u64,
-                    truncated: sessions.len() as u32 >= MAX_SESSIONS,
+                    turns: turns.len() as u64,
+                    truncated: turns.len() as u32 >= MAX_SESSIONS,
                     ..AgentStats::default()
                 };
-                if !sessions.is_empty()
+                if !turns.is_empty()
                     && let Some(response) = responses.get(1)
                 {
                     let (rows, _) = wire::hits(response)?;

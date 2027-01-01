@@ -30,7 +30,7 @@ If the store refuses the SQL, the error quotes its reason, so fix the query and 
 {usage-heading} {usage}
 
 Commands (maximum search requests per read):
-  openobserve stats      One agent's sessions, steps and decisions in the last 5m (3)
+  openobserve stats      One agent's turns, steps and decisions in the last 5m (3)
   openobserve sessions   One person's finished sessions by time and agent (2)
   openobserve answers    An agent's answers and tool calls in one conversation (2)
   openobserve trace      One trace's spans without events or conversation text (1)
@@ -71,7 +71,7 @@ pub enum Action {
         #[arg(long, default_value_t = DEFAULT_MAX_OUTPUT_BYTES)]
         max_output_bytes: usize,
     },
-    /// One agent's sessions, steps and decisions in the last 5m (openobserve.agent-stats).
+    /// One agent's turns, steps and decisions in the last 5m (openobserve.agent-stats).
     Stats {
         /// Agent identifier.
         #[arg(long)]
