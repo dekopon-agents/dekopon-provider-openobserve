@@ -61,8 +61,8 @@ network unencrypted. An HTTPS server on a private address also needs
 `nonPublicHttps: [openobserve.example.com:443]` there, and one with a private
 certificate authority needs `extraCABundles: [/absolute/path/ca.pem]` there.
 
-`openobserve stats` reads traces from Dekopon 0.259.0 or newer, and `openobserve providers` from
-0.239.0 or newer.
+`openobserve stats`, `sessions` and `answers` need traces from Dekopon 0.259.0 or newer.
+`openobserve providers` needs 0.239.0 or newer.
 
 ## What it leaves open
 

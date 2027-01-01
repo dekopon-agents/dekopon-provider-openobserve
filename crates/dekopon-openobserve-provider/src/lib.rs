@@ -369,7 +369,7 @@ capability!(
 capability!(
     AgentStats,
     "agent-stats",
-    "One agent's fixed five-minute sessions, steps, and decisions",
+    "One agent's turns, steps and decisions in the last 5m",
     Low,
     AgentInput
 );
@@ -547,7 +547,7 @@ mod tests {
         let text = help_text(&["--help"]);
         assert!(text.len() < 2048, "{} bytes", text.len());
         for (command, detail) in [
-            ("openobserve stats", "sessions, steps and decisions"),
+            ("openobserve stats", AgentStats::DESCRIPTION),
             ("openobserve sessions", "finished sessions"),
             ("openobserve answers", "answers and tool calls"),
             ("openobserve trace", "spans"),
@@ -597,7 +597,7 @@ mod tests {
                 }
                 if action == "stats" {
                     assert!(stdout.contains("openobserve.agent-stats"), "{stdout}");
-                    assert!(stdout.contains("steps"), "{stdout}");
+                    assert!(stdout.contains(AgentStats::DESCRIPTION), "{stdout}");
                 }
             }
         }
@@ -1569,6 +1569,38 @@ mod tests {
     }
 
     #[test]
+    fn stats_report_distinct_turns_and_steps_in_json_and_table() {
+        let turns = r#"{"hits":[
+            {"trace_id":"00000000000000000000000000000001"},
+            {"trace_id":"00000000000000000000000000000002"},
+            {"trace_id":"00000000000000000000000000000001"}
+        ],"total":3}"#;
+        let steps = r#"{"hits":[{"steps":5}],"total":1}"#;
+        let answers = [turns, steps, r#"{"hits":[],"total":0}"#];
+        let (answer, requests) = capture("agent-stats", json!({"agent":"reviewer"}), &answers);
+        assert_eq!(requests.len(), 3);
+        let answer = answer.expect("JSON stats");
+        assert_eq!(answer["turns"], 2);
+        assert_eq!(answer["steps"]["count"], 5);
+        assert!(answer.get("sessions").is_none());
+
+        let (table, _) = capture(
+            "agent-stats",
+            json!({"agent":"reviewer","format":"table"}),
+            &answers,
+        );
+        let table = table.expect("table stats");
+        let text = table.as_str().expect("a table");
+        for row in [["turns", "2"], ["steps.count", "5"]] {
+            assert!(
+                text.lines().any(|line| line.split_whitespace().eq(row)),
+                "{text}"
+            );
+        }
+        assert!(!text.contains("sessions"), "{text}");
+    }
+
+    #[test]
     fn stats_do_not_claim_step_outcomes_they_cannot_measure() {
         let sessions = r#"{"hits":[{"trace_id":"00000000000000000000000000000001"}],"total":1}"#;
         let steps = include_str!("../tests/fixtures/agent-steps.json");
@@ -1661,21 +1693,21 @@ mod tests {
     }
 
     #[test]
-    fn stats_with_sessions_use_three_requests_and_null_sums_fold_to_zero() {
+    fn stats_with_turns_use_three_requests_and_null_sums_fold_to_zero() {
         let empty = r#"{"hits":[],"total":0}"#;
-        let sessions = r#"{"hits":[{"trace_id":"00000000000000000000000000000001"}],"total":1}"#;
+        let turn = r#"{"hits":[{"trace_id":"00000000000000000000000000000001"}],"total":1}"#;
         let steps = r#"{"hits":[{"steps":0,"input_tokens":null,"cached_input_tokens":null,"output_tokens":null,"reasoning_output_tokens":null,"total_tokens":null,"p50":null,"p95":null}],"total":1}"#;
-        for (first, answers, expected) in [
-            (sessions, vec![sessions, steps, empty], 3),
-            (empty, vec![empty, empty], 2),
-        ] {
+        for (answers, requests, turns) in
+            [(vec![turn, steps, empty], 3, 1), (vec![empty, empty], 2, 0)]
+        {
             let (answer, bodies) = capture("agent-stats", json!({"agent":"reviewer"}), &answers);
             let answer = answer.expect("null aggregates are valid");
-            assert_eq!(bodies.len(), expected, "{first}");
+            assert_eq!(bodies.len(), requests);
+            assert_eq!(answer["turns"], turns);
             let sql = bodies[0]["query"]["sql"].as_str().unwrap();
             assert!(sql.contains("operation_name = 'gateway.turn'"), "{sql}");
             assert_eq!(answer["steps"]["count"], 0);
-            if expected == 3 {
+            if requests == 3 {
                 assert_eq!(bodies[1]["query"]["size"], 1);
             }
             assert_eq!(

@@ -40,7 +40,7 @@ pub struct AgentStats {
     pub failed: Option<u64>,
     pub latency: Latency,
     pub tokens: Tokens,
-    pub sessions: u64,
+    pub turns: u64,
     pub capabilities: BTreeMap<String, u64>,
     pub denials: BTreeMap<String, u64>,
     pub truncated: bool,
@@ -56,7 +56,7 @@ pub fn agent_stats(
     let mut object = Map::new();
     object.insert("agent".to_owned(), json!(agent));
     object.insert("window".to_owned(), window.to_json());
-    object.insert("sessions".to_owned(), json!(stats.sessions));
+    object.insert("turns".to_owned(), json!(stats.turns));
     object.insert(
         "steps".to_owned(),
         json!({
@@ -176,7 +176,7 @@ mod tests {
                     reasoning_output: 0,
                     total: 205_630,
                 },
-                sessions: 6,
+                turns: 6,
                 capabilities,
                 denials,
                 truncated: false,
@@ -187,7 +187,8 @@ mod tests {
         assert_eq!(value["agent"], "reviewer");
         assert_eq!(value["window"]["sinceUs"], 1_788_913_600_000_000_u64);
         assert_eq!(value["window"]["untilUs"], 1_789_000_000_000_000_u64);
-        assert!(value.get("turns").is_none());
+        assert_eq!(value["turns"], 6);
+        assert!(value.get("sessions").is_none());
         assert_eq!(value["steps"]["count"], 41);
         assert_eq!(value["steps"]["succeeded"], 39);
         assert_eq!(value["steps"]["failed"], 2);
@@ -225,14 +226,14 @@ mod tests {
             "reviewer",
             window(),
             &AgentStats {
-                sessions: 200,
+                turns: 200,
                 truncated: true,
                 ..AgentStats::default()
             },
             64 * 1024,
         );
         assert_eq!(value["truncated"], true);
-        assert_eq!(value["sessions"], 200);
+        assert_eq!(value["turns"], 200);
     }
 
     #[test]

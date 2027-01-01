@@ -55,7 +55,7 @@
     },
     {
       "id": "openobserve.agent-stats",
-      "description": "One agent's fixed five-minute sessions, steps, and decisions",
+      "description": "One agent's turns, steps and decisions in the last 5m",
       "effect": "read-only",
       "risk": "Low",
       "inputSchema": {

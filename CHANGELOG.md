@@ -2,9 +2,19 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** In `openobserve stats`, read the turn count from numeric `turns` instead of `sessions`. The `steps` object is unchanged.
+
 ### Removed
 
 - **Breaking:** the `broker` command. Use `openobserve providers`, `openobserve usage` and `openobserve denials`. Capabilities and grants keep their names.
+
+## [0.17.0] - 2026-12-31
+
+### Changed
+
+- **Breaking:** `openobserve stats` renamed the `turns` object to `steps`. Scripts upgrading from 0.16.0 must read `steps.count` instead of `turns.count`.
 
 ## [0.10.0] - 2026-12-23
 
