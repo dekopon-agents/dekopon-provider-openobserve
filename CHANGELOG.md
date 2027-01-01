@@ -1,20 +1,43 @@
 # Changelog
 
-## [Unreleased]
+## [0.18.0] - 2027-01-01
 
 ### Changed
 
 - **Breaking:** In `openobserve stats`, read the turn count from numeric `turns` instead of `sessions`. The `steps` object is unchanged.
+- **Breaking:** `openobserve stats` renamed the `turns` object to `steps`. Scripts upgrading from 0.16.0 must read `steps.count` instead of `turns.count`.
+
+## [0.17.0] - 2026-12-31
+
+- Read Dekopon 0.259.0 turn spans and report model steps in OpenObserve stats (#49)
+
+## [0.16.0] - 2026-12-30
+
+- Guide readers from the OpenObserve release to a first trace in one README (#48)
+
+## [0.15.0] - 2026-12-30
+
+- Find the latest broker start by its broker.started log body (#47)
+
+## [0.14.0] - 2026-12-29
+
+- Run the telemetry example on the current broker (#46)
+
+## [0.13.0] - 2026-12-29
+
+- Fix openobserve stats token totals across model retries (#45)
+
+## [0.12.0] - 2026-12-28
+
+- Propagate OpenObserve cassette setup errors to replay tests (#44)
+
+## [0.11.0] - 2026-12-26
+
+- Release from main, without a pull request (#43)
 
 ### Removed
 
 - **Breaking:** the `broker` command. Use `openobserve providers`, `openobserve usage` and `openobserve denials`. Capabilities and grants keep their names.
-
-## [0.17.0] - 2026-12-31
-
-### Changed
-
-- **Breaking:** `openobserve stats` renamed the `turns` object to `steps`. Scripts upgrading from 0.16.0 must read `steps.count` instead of `turns.count`.
 
 ## [0.10.0] - 2026-12-23
 
@@ -53,6 +76,8 @@
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
 
 ## [0.6.2] - 2026-11-23
 
